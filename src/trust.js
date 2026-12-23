@@ -1,4 +1,4 @@
-import { share } from './util.js';
+import { share, yearsText } from './util.js';
 
 const ORG_TYPES = ['Organization', 'LocalBusiness', 'Corporation', 'OnlineStore', 'NewsMediaOrganization', 'Store'];
 
@@ -29,7 +29,7 @@ export function assessTrust(pages, { https = false, hsts = false, domainAgeYears
     { id: 'authors', weight: 10, label: 'Авторы у материалов', ok: articles.length > 0 && authorShare >= 0.5, detail: articles.length ? `${pct(authorShare)} статей` : 'статей в выборке нет' },
     { id: 'dates', weight: 5, label: 'Даты у материалов', ok: articles.length > 0 && dateShare >= 0.5, detail: articles.length ? `${pct(dateShare)} статей` : '' },
     { id: 'sources', weight: 5, label: 'Ссылки на внешние источники', ok: refs > 0, detail: articles.length ? `в ${refs} из ${articles.length} статей` : '' },
-    { id: 'age', weight: 10, label: 'Возраст домена от 2 лет', ok: domainAgeYears != null && domainAgeYears >= 2, detail: domainAgeYears == null ? 'нет данных о регистрации' : `${domainAgeYears} лет` },
+    { id: 'age', weight: 10, label: 'Возраст домена от 2 лет', ok: domainAgeYears != null && domainAgeYears >= 2, detail: domainAgeYears == null ? 'нет данных о регистрации' : yearsText(domainAgeYears) },
   ];
   return { score: signals.reduce((s, x) => s + (x.ok ? x.weight : 0), 0), signals, social, emails, phones };
 }

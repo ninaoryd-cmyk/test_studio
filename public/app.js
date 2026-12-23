@@ -134,7 +134,7 @@ function hero(r) {
   const h = r.history;
   const tech = arr(r.features.tech).slice(0, 3).map((t) => t.label).join(', ');
   const bits = [
-    `${h.label}${h.ageYears != null ? `, возраст регистрации ${num(h.ageYears)} ${plural(Math.floor(h.ageYears), 'год', 'года', 'лет')}` : ''}.`,
+    `${h.label}${h.ageYears != null ? `, возраст регистрации ${num(h.ageYears)} ${Number.isInteger(h.ageYears) ? plural(h.ageYears, 'год', 'года', 'лет') : 'года'}` : ''}.`,
     r.ai.insights?.niche ? `Ниша: ${r.ai.insights.niche}.` : '',
     tech ? `Работает на: ${tech}.` : '',
     HERO_TREND[r.posting.trend],

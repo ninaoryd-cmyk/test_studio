@@ -77,6 +77,8 @@ test('траст: сигналы и балл', () => {
     assert.equal(by[id], true, id);
   }
   assert.ok(t.score >= 90, `score=${t.score}`);
+  assert.equal(t.signals.find((s) => s.id === 'age').detail, '7 лет');
+  assert.equal(assessTrust(pages, { https: true, domainAgeYears: 17.2 }).signals.find((s) => s.id === 'age').detail, '17,2 года');
   const weak = assessTrust(pages.filter((p) => p.type === 'article').map((p) => ({ ...p, author: '', contacts: { emails: [], phones: [], address: false, legalId: false, social: [] } })), { https: false, domainAgeYears: null });
   assert.ok(weak.score <= 20, `weak=${weak.score}`);
   assert.equal(weak.signals.find((s) => s.id === 'age').detail, 'нет данных о регистрации');

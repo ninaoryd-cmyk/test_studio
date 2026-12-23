@@ -90,3 +90,11 @@ export function sectionOf(urls) {
     return prefix && s[0] === prefix && s.length > 1 ? `/${s[0]}/${s[1]}/` : `/${s[0]}/`;
   };
 }
+
+// «5 лет», «2 года», «17,2 года» — дробные числа всегда требуют «года».
+export function yearsText(n) {
+  const a = Math.abs(n) % 100;
+  const b = a % 10;
+  const word = !Number.isInteger(n) ? 'года' : a > 10 && a < 20 ? 'лет' : b === 1 ? 'год' : b >= 2 && b <= 4 ? 'года' : 'лет';
+  return `${String(n).replace('.', ',')} ${word}`;
+}

@@ -113,3 +113,11 @@ test('вердикт: парковка в истории, затем сайт �
 test('вердикт: нет ни WHOIS, ни архива — неизвестно', () => {
   assert.equal(classifyHistory({ whois: null, captures: null, samples: [], now }).verdict, 'unknown');
 });
+
+test('вердикт: без веб-архива старый домен получает низкую уверенность и оговорку', () => {
+  const v = classifyHistory({ whois: { created: '2009-09-29T00:00:00.000Z' }, captures: null, samples: [], now });
+  assert.equal(v.verdict, 'aged');
+  assert.equal(v.confidence, 'low');
+  assert.ok(v.evidence.some((e) => /веб-архив недоступен/i.test(e)));
+  assert.ok(!v.evidence.some((e) => /не видно/.test(e)), 'не утверждаем то, чего не проверяли');
+});

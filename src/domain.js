@@ -111,7 +111,7 @@ const LABELS = {
   drop: 'Дроп — домен перерегистрирован',
   'probable-drop': 'Вероятно дроп или смена владельца',
   newreg: 'Новорег',
-  aged: 'Старый домен без признаков дропа',
+  aged: 'Старый домен, признаков дропа не найдено',
   unknown: 'Недостаточно данных',
 };
 const day = (iso) => iso.slice(0, 10);
@@ -167,6 +167,10 @@ export function classifyHistory({ whois, captures, samples = [], now = new Date(
   if (!created && daysBetween(first, now) <= 365) {
     evidence.push('Первая копия в архиве появилась меньше года назад.');
     return result('newreg', 'low');
+  }
+  if (!captures) {
+    evidence.push('Веб-архив недоступен: была ли смена владельца или тематики за это время, проверить не удалось.');
+    return result('aged', 'low');
   }
   evidence.push('Разрывов в истории и смены владельца не видно.');
   return result('aged', created ? 'medium' : 'low');
