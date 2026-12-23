@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Карт 2G: тайм-аттак</title>
+<meta name="claude:search" content="Браузерная 3D-игра: заезд на время на прокатном карте по трассе, вписанной в участок картодрома 2G Circuit. Игрок ведёт карт с клавиатуры или сенсорными кнопками, проходит круги по секторам и соревнуется с призраком своего лучшего круга. Светлая low-poly графика: асфальт, красно-белые поребрики, стенки из покрышек, жёлтые таблички с временем и мини-карта. Конфигурация поворотов временная и не повторяет реальную.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23ffd21f'/%3E%3Ctext x='16' y='25' font-family='Arial Narrow,Arial' font-weight='800' font-size='26' text-anchor='middle' fill='%2314181c'%3E2%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./css/style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="module" src="./js/main.js"></script>
+</head>
+<body data-mode="loading">
+<canvas id="view" aria-label="Трасса"></canvas>
+
+<div id="hud" hidden>
+  <section id="timing" aria-label="Время круга">
+    <output id="lap-time">0:00.00</output>
+    <p id="lap-state"></p>
+    <dl>
+      <div><dt>Прошлый</dt><dd id="last-time">–:––.––</dd></div>
+      <div><dt>Лучший</dt><dd id="best-time">–:––.––</dd></div>
+    </dl>
+  </section>
+
+  <div id="map-box" aria-hidden="true">
+    <canvas id="minimap"></canvas>
+    <canvas id="minimap-dots"></canvas>
+  </div>
+
+  <div id="speed"><b id="speed-value">0</b><span>км/ч</span></div>
+  <p id="toast" role="status"></p>
+  <p id="countdown" role="status" hidden></p>
+
+  <div id="actions">
+    <button id="btn-pause" type="button" aria-label="Пауза" title="Пауза (P)"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+    <button id="btn-reset" type="button" aria-label="Вернуть карт на трассу" title="Вернуть карт на трассу (R)"><svg viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.2-5.1M7.5 3v4.5H12"/></svg></button>
+    <button id="btn-camera" type="button" aria-label="Сменить камеру" title="Сменить камеру (C)"><svg viewBox="0 0 24 24"><path d="M3 7.5h4L9 5h6l2 2.5h4V19H3z"/><circle cx="12" cy="13" r="3.4"/></svg></button>
+    <button id="btn-sound" type="button"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5V5.5L7.5 9.5z"/><path class="on" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/><path class="off" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+  </div>
+</div>
+
+<div id="touch" hidden>
+  <div id="steer-pad" role="slider" aria-label="Руль" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">
+    <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    <div id="steer-knob"></div>
+    <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+  </div>
+  <div id="pedals">
+    <button id="pedal-brake" type="button">Тормоз</button>
+    <button id="pedal-gas" type="button">Газ</button>
+  </div>
+</div>
+
+<main id="menu" hidden>
+  <div class="panel">
+    <h1 id="track-name">2G Circuit</h1>
+    <p class="lead">Заезд на время на прокатном карте. Проезжайте круги и обгоняйте призрак своего лучшего.</p>
+    <div class="track-card">
+      <canvas id="menu-map" aria-hidden="true"></canvas>
+      <dl>
+        <div><dt>Длина круга</dt><dd id="track-length"></dd></div>
+        <div><dt>Лучший круг</dt><dd id="menu-best"></dd></div>
+      </dl>
+    </div>
+    <p id="provisional" class="notice"><strong>Временная конфигурация.</strong> Повороты и здания придуманы для игры и не совпадают с реальной трассой 2G. Настоящие здесь только границы участка, а длина 850&nbsp;м взята по данным трека.</p>
+    <div class="buttons">
+      <button id="start" class="primary" type="button">Старт</button>
+      <button class="fullscreen" type="button">Во весь экран</button>
+    </div>
+    <div class="help">
+      <dl class="keys">
+        <div><dt><kbd>W</kbd><kbd>↑</kbd></dt><dd>газ</dd></div>
+        <div><dt><kbd>R</kbd></dt><dd>вернуться на трассу</dd></div>
+        <div><dt><kbd>S</kbd><kbd>↓</kbd></dt><dd>тормоз, задний ход</dd></div>
+        <div><dt><kbd>C</kbd></dt><dd>камера</dd></div>
+        <div><dt><kbd>A</kbd><kbd>D</kbd><kbd>←</kbd><kbd>→</kbd></dt><dd>руль</dd></div>
+        <div><dt><kbd>P</kbd></dt><dd>пауза</dd></div>
+      </dl>
+      <p class="fingers">Слева руль, справа газ и тормоз.</p>
+    </div>
+  </div>
+</main>
+
+<section id="pause" aria-label="Пауза" hidden>
+  <div class="panel">
+    <h2>Пауза</h2>
+    <button id="resume" class="primary" type="button">Продолжить</button>
+    <button id="restart" type="button">Начать заново</button>
+    <button id="to-menu" type="button">Выйти в меню</button>
+    <button class="fullscreen" type="button">Во весь экран</button>
+  </div>
+</section>
+
+<p id="loading">Загружаем трассу…</p>
+<section id="error" role="alert" hidden><h2>Игра не запустилась</h2><p id="error-text"></p></section>
+<noscript><p id="noscript">Для игры нужен JavaScript.</p></noscript>
+</body>
+</html>

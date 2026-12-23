@@ -1,0 +1,244 @@
+// Проверка в headless Chromium: node tests/smoke.mjs [папка для скриншотов]
+// Playwright берётся из глобальной установки, в зависимости проекта он не входит.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const shots = path.resolve(process.argv[2] ?? process.env.SHOTS ?? path.join(tmpdir(), 'kart-2g-shots'));
+mkdirSync(shots, { recursive: true });
+
+function loadPlaywright() {
+  const local = createRequire(import.meta.url);
+  try { return local('playwright'); } catch { /* пробуем глобальную */ }
+  const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+  return createRequire(path.join(globalRoot, 'x.js'))('playwright');
+}
+
+// Политика, близкая к sandbox-фрейму артефакта: только свои файлы.
+const CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src data:; media-src data: blob:";
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
+const server = createServer((req, res) => {
+  const file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/\/$/, '/index.html'));
+  if (!file.startsWith(root + path.sep) || !existsSync(file) || !statSync(file).isFile()) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.writeHead(200, { 'content-type': `${TYPES[path.extname(file)] ?? 'text/plain'}; charset=utf-8`, 'content-security-policy': CSP });
+  createReadStream(file).pipe(res);
+});
+await new Promise((ok) => { server.listen(0, '127.0.0.1', ok); });
+const url = `http://127.0.0.1:${server.address().port}/`;
+
+const browser = await loadPlaywright().chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const problems = [];
+let checks = 0;
+const check = (cond, message) => { assert.ok(cond, message); checks++; console.log(`  ok  ${message}`); };
+
+async function open(name, options, init) {
+  console.log(`\n${name}`);
+  const context = await browser.newContext(options);
+  const page = await context.newPage();
+  // Предупреждения GPU о чтении буфера вызваны самим скриншотом в программном рендере
+  page.on('console', (m) => {
+    if (['error', 'warning'].includes(m.type()) && !/GPU stall due to ReadPixels|software WebGL/i.test(m.text())) problems.push(`${name}: ${m.type()}: ${m.text()}`);
+  });
+  page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
+  page.on('requestfailed', (r) => problems.push(`${name}: запрос ${r.url()}`));
+  page.on('request', (r) => { if (!r.url().startsWith(url) && !/^(data|blob):/.test(r.url())) problems.push(`${name}: чужой запрос ${r.url()}`); });
+  if (init) await page.addInitScript(init);
+  await page.goto(url);
+  await page.waitForFunction(() => document.body.dataset.mode === 'menu', null, { timeout: 30000 });
+  return page;
+}
+const snap = (page) => page.evaluate(() => globalThis.kart2g.snapshot());
+const mode = (page, m) => page.waitForFunction((want) => document.body.dataset.mode === want, m, { timeout: 30000 });
+const speedometer = (page) => page.locator('#speed-value').innerText().then(Number);
+const shot = (page, name) => page.screenshot({ path: path.join(shots, `${name}.png`) });
+
+/** Видимые элементы не выходят за экран и не накладываются друг на друга. */
+async function layout(page, name, selectors) {
+  const issues = await page.evaluate((list) => {
+    const rects = list.map((s) => [s, document.querySelector(s)?.getBoundingClientRect()]).filter(([, r]) => r?.width);
+    const out = [];
+    for (const [s, r] of rects) {
+      if (r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1) out.push(`${s} за экраном`);
+    }
+    rects.forEach(([s, a], i) => rects.slice(i + 1).forEach(([t, b]) => {
+      if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) out.push(`${s} × ${t}`);
+    }));
+    return out;
+  }, selectors);
+  check(issues.length === 0, `${name}: элементы не перекрываются и на экране ${issues.join(', ')}`);
+}
+const HUD = ['#timing', '#map-box', '#speed', '#actions', '#toast', '#steer-pad', '#pedals'];
+
+/** Доля разных цветов в кадре: пустой или чёрный canvas не пройдёт. */
+async function painted(page, clip) {
+  const png = (await page.screenshot({ clip })).toString('base64');
+  return page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, 64, 64);
+    const d = ctx.getImageData(0, 0, 64, 64).data;
+    const seen = new Set();
+    for (let i = 0; i < d.length; i += 4) seen.add(`${d[i] >> 4},${d[i + 1] >> 4},${d[i + 2] >> 4}`);
+    return seen.size;
+  }, png);
+}
+
+try {
+  // --- Настольный экран, клавиатура ---
+  let page = await open('Настольный 1280×720', { viewport: { width: 1280, height: 720 } });
+  check(await page.locator('#provisional').isVisible(), 'в меню видно предупреждение о временной конфигурации');
+  check(/не совпадают с реальной/.test(await page.locator('#provisional').innerText()), 'предупреждение говорит, что повороты не реальные');
+  await page.waitForTimeout(1500);
+  check(await painted(page) > 25, 'canvas не пустой');
+  await shot(page, 'desktop-menu');
+  await page.click('#start');
+  await mode(page, 'countdown');
+  await page.waitForTimeout(300);
+  await shot(page, 'desktop-countdown');
+  const parked = await snap(page);
+  await mode(page, 'racing');
+  check((await speedometer(page)) <= 2, 'до старта карт стоит');
+  await page.keyboard.down('KeyW');
+  await page.waitForFunction(() => Number(document.getElementById('speed-value').textContent) >= 20, null, { timeout: 30000 });
+  const moved = await snap(page);
+  check(Math.hypot(moved.x - parked.x, moved.z - parked.z) > 3, `после старта карт едет, на HUD ${await speedometer(page)} км/ч`);
+  await page.keyboard.down('KeyD');
+  await page.waitForTimeout(500);
+  await page.keyboard.up('KeyD');
+  check((await snap(page)).heading > moved.heading + 0.02, 'D поворачивает направо');
+  await page.keyboard.up('KeyW');
+
+  await page.keyboard.press('KeyP');
+  await mode(page, 'paused');
+  const p1 = await snap(page);
+  await page.waitForTimeout(300);
+  const p2 = await snap(page);
+  check(p1.x === p2.x && p1.z === p2.z, 'на паузе карт стоит');
+  await shot(page, 'desktop-pause');
+  await page.keyboard.press('Escape');
+  await mode(page, 'racing');
+
+  await page.keyboard.press('KeyR');
+  const r = await snap(page);
+  check(r.speed < 1 && Math.abs(r.lateral) < 0.3, 'R возвращает карт на осевую с нулевой скоростью');
+  check(!r.lap.running || r.lap.valid === false, 'после сброса круг не в зачёт');
+
+  // Два круга автопилотом в самой странице: рекорд, призрак, localStorage
+  await page.keyboard.press('KeyP');
+  await page.click('#restart');
+  await mode(page, 'racing');
+  await page.evaluate(() => { globalThis.kart2g.autopilot(true); globalThis.kart2g.fastForward(78); });
+  await page.waitForTimeout(900);
+  const l = await snap(page);
+  check(l.lap.laps >= 1 && l.lap.best && l.hasGhost, `автопилот проехал круг в браузере: ${l.lap.best?.time.toFixed(2)} с, есть призрак`);
+  await layout(page, 'HUD', HUD);
+  await shot(page, 'desktop-racing');
+  console.log(`  кадр: ${l.render.calls} вызовов, ${l.render.triangles} треугольников`);
+  await page.evaluate(() => globalThis.kart2g.fastForward(13));
+  await page.waitForTimeout(500);
+  await shot(page, 'desktop-racing-2');
+  await page.keyboard.press('KeyC');
+  await page.waitForTimeout(500);
+  await shot(page, 'desktop-helmet');
+
+  // Полный газ без руля: карт остаётся в коридоре, сброс возвращает на трассу
+  await page.evaluate(() => globalThis.kart2g.autopilot(false));
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(200);
+  let outside = 0;
+  for (let i = 0; i < 40; i++) {
+    const q = await page.evaluate(() => { globalThis.kart2g.fastForward(1); return globalThis.kart2g.snapshot(); });
+    if (Math.abs(q.lateral) > q.barrier + 0.05) outside++;
+  }
+  check(outside === 0, 'на полном газу без руля карт не выходит за барьеры');
+  await page.keyboard.up('KeyW');
+  await page.click('#btn-reset');
+  check(Math.abs((await snap(page)).lateral) < 0.3, 'кнопка сброса возвращает на осевую');
+
+  await page.reload();
+  await mode(page, 'menu');
+  check(/\d:\d\d\.\d\d/.test(await page.locator('#menu-best').innerText()), 'лучший круг сохранился после перезагрузки');
+  await page.context().close();
+
+  // --- Телефон ---
+  for (const [name, width, height] of [['portrait', 390, 844], ['landscape', 844, 390]]) {
+    page = await open(`Телефон ${width}×${height}`, { viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    await page.waitForTimeout(1200);
+    const box = await page.locator('#start').boundingBox();
+    check(box.y >= 0 && box.y + box.height <= height, 'кнопка «Старт» видна без прокрутки');
+    check(await page.locator('#provisional').isVisible(), 'предупреждение о временной конфигурации на месте');
+    check(await painted(page, { x: 0, y: 0, ...(name === 'portrait' ? { width, height: 200 } : { width, height }) }) > 25, 'за меню видна трасса');
+    await shot(page, `phone-${name}-menu`);
+    await page.tap('#start');
+    await mode(page, 'racing');
+    await layout(page, 'HUD с сенсорным управлением', HUD);
+
+    // Самое длинное сообщение тоже не должно накрывать кнопки
+    await page.evaluate(() => { document.getElementById('toast').textContent = 'Карт на трассе, этот круг не в зачёт'; });
+    await layout(page, 'HUD с длинным сообщением', HUD);
+
+    // Настоящие касания двумя пальцами: газ + руль
+    const cdp = await page.context().newCDPSession(page);
+    const center = async (sel, dx = 0) => {
+      const b = await page.locator(sel).boundingBox();
+      return { x: b.x + b.width * (0.5 + dx), y: b.y + b.height / 2 };
+    };
+    const gas = { ...(await center('#pedal-gas')), id: 1 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [gas] });
+    await page.waitForFunction(() => Number(document.getElementById('speed-value').textContent) >= 15, null, { timeout: 30000 });
+    const a = await snap(page);
+    const wheel = { ...(await center('#steer-pad', 0.3)), id: 2 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [gas, wheel] });
+    await page.waitForTimeout(600);
+    const b = await snap(page);
+    check(b.heading > a.heading + 0.03, `газ и руль работают одновременно, ${(b.speed * 3.6).toFixed(0)} км/ч`);
+    await shot(page, `phone-${name}-touch`);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.tap('#btn-pause');
+    await page.tap('#restart');
+    await mode(page, 'racing');
+    await page.evaluate(() => { globalThis.kart2g.autopilot(true); globalThis.kart2g.fastForward(35); });
+    await page.waitForTimeout(600);
+    await shot(page, `phone-${name}-racing`);
+    await page.tap('#btn-pause');
+    await mode(page, 'paused');
+    await shot(page, `phone-${name}-pause`);
+    await page.context().close();
+  }
+
+  // --- Урезанная площадка: нет хранилища, звука и полного экрана ---
+  page = await open('Без localStorage и WebAudio', { viewport: { width: 800, height: 600 } }, () => {
+    Object.defineProperty(globalThis, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError'); } });
+    globalThis.AudioContext = class { constructor() { throw new Error('denied'); } };
+    Element.prototype.requestFullscreen = () => Promise.reject(new TypeError('denied'));
+  });
+  if (await page.locator('#menu .fullscreen').isVisible()) await page.click('#menu .fullscreen');
+  await page.click('#start');
+  await mode(page, 'racing');
+  await page.keyboard.down('ArrowUp');
+  await page.waitForFunction(() => Number(document.getElementById('speed-value').textContent) >= 10, null, { timeout: 30000 });
+  check(true, 'игра работает без хранилища, звука и полного экрана');
+
+  assert.deepEqual(problems, []);
+  console.log(`\nsmoke: ${checks} проверок пройдено, ошибок в консоли нет. Скриншоты: ${shots}`);
+} catch (e) {
+  console.error(`\nsmoke: ОШИБКА\n${e.message}`);
+  if (problems.length) console.error(problems.join('\n'));
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  server.close();
+}

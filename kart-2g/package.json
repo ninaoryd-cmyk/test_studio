@@ -1,0 +1,16 @@
+{
+  "name": "kart-2g",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Тайм-аттак на прокатном карте, трасса 2G Circuit",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "smoke": "node tests/smoke.mjs",
+    "serve": "python3 -m http.server 8080",
+    "vendor": "node scripts/vendor.mjs"
+  },
+  "devDependencies": {
+    "three": "0.188.0"
+  }
+}
