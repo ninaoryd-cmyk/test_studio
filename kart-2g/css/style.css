@@ -243,9 +243,10 @@ h1 {
   padding: 10px 14px;
   font-size: 15px;
   background: #fff;
-  border: 2px solid var(--kerb);
+  border: 2px solid #b4bbc0;
   border-radius: 6px;
 }
+.notice.warn { border-color: var(--kerb); }
 .buttons { display: flex; flex-wrap: wrap; gap: 10px; }
 .buttons .primary { flex: 1 1 150px; }
 .keys { display: grid; grid-template-columns: 1.35fr 1fr; gap: 6px 14px; font-size: 14px; line-height: 1.2; }

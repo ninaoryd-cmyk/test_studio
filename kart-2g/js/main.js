@@ -5,7 +5,7 @@ import { createLap, resetLapPosition, updateLap } from './core/lap.js';
 import { createRecorder, lerpAngle, sampleGhost } from './core/ghost.js';
 import { createAutopilot } from './core/autopilot.js';
 import { createScene } from './render/scene.js';
-import { createTrackMesh } from './render/trackMesh.js';
+import { createTrackMesh, EXTRA_Y, GROUND_Y } from './render/trackMesh.js';
 import { createKartMesh } from './render/kartMesh.js';
 import { CAMERA_MODES, createCameraRig } from './render/camera.js';
 import { createInput } from './input.js';
@@ -104,7 +104,7 @@ function start(json) {
 
   function refreshMenu() {
     $('menu-best').textContent = lap.best ? formatTime(lap.best.time) : 'пока нет';
-    drawTrack($('menu-map'), track, { road: '#2b3138', line: '#d5301f', pad: 7 });
+    drawTrack($('menu-map'), track, { road: '#2b3138', line: '#d5301f', side: '#b4bbc0', pad: 7 });
     // В портрете панель снизу: canvas занимает только видимую часть над ней
     const portrait = innerHeight > innerWidth;
     $('view').style.height = portrait ? `${Math.ceil($('menu').firstElementChild.getBoundingClientRect().top) + 2}px` : '';
@@ -226,16 +226,25 @@ function start(json) {
     u.events.forEach(onLapEvent);
     if (lap.running) recorder.record(lap.time, kart);
     const along = Math.cos(kart.heading - track.samples[proj.index].heading);
-    wrongFor = along < -0.4 && forwardSpeed(kart) > 2 ? wrongFor + PHYSICS_DT : 0;
+    wrongFor = along < -0.4 && Math.abs(proj.lateral) < 8 && forwardSpeed(kart) > 2 ? wrongFor + PHYSICS_DT : 0;
   }
 
   const blend = (a, b, k) => ({ x: a.x + (b.x - a.x) * k, z: a.z + (b.z - a.z) * k, heading: lerpAngle(a.heading, b.heading, k) });
-  const heightAt = (index) => track.samples[index].y;
+  /** Высота полотна под картом: вне ленты перемычки и земля чуть ниже. */
+  function heightAt(p, index) {
+    const q = track.project(p.x, p.z, index);
+    const c = track.samples[q.index];
+    const off = Math.abs(q.lateral) - c.w / 2 > track.kerbs[q.lateral > 0 ? 1 : 0][q.index];
+    if (!track.bounds || !off) return c.y;
+    return c.y + (track.surfaceAt(q.lateral, q.index, p.x, p.z) === 'asphalt' ? EXTRA_Y : GROUND_Y);
+  }
 
   let clock = performance.now();
   let acc = 0;
   let jolt = 0;
+  let frozen = false;
   function frame(now) {
+    if (frozen) return;
     requestAnimationFrame(frame);
     const real = Math.max(0, (now - clock) / 1000);
     clock = now;
@@ -272,7 +281,7 @@ function start(json) {
     jolt += dt * Math.abs(speed);
     const pose = {
       ...blend(prevKart, kart, moving ? acc / PHYSICS_DT : 1),
-      y: heightAt(proj.index),
+      y: heightAt(kart, proj.index),
       speed,
       steer: kart.steerAngle,
       yawRate: kart.yawRate,
@@ -282,7 +291,7 @@ function start(json) {
     const showGhost = ghost && lap.running && mode !== 'menu';
     const ghostPose = showGhost ? sampleGhost(ghost, lap.time) : null;
     ghostMesh.group.visible = false;
-    if (ghostPose) ghostMesh.update({ ...ghostPose, y: track.samples[track.project(ghostPose.x, ghostPose.z).index].y, speed }, dt);
+    if (ghostPose) ghostMesh.update({ ...ghostPose, y: heightAt(ghostPose), speed }, dt);
 
     if (mode === 'menu') {
       rig.showcase(pose, dt, innerWidth > innerHeight ? 0.19 : 0, view.size);
@@ -319,7 +328,8 @@ function start(json) {
 
   $('provisional').hidden = !track.provisional;
   $('track-name').textContent = track.name;
-  $('track-length').textContent = `${Math.round(track.length)} м`;
+  $('traced').hidden = track.provisional;
+  for (const id of ['track-length', 'traced-length']) $(id).textContent = `${Math.round(track.length)} м`;
   showSound();
   $('loading').hidden = true;
   toMenu();
@@ -329,9 +339,21 @@ function start(json) {
   globalThis.kart2g = {
     snapshot: () => ({
       mode, x: kart.x, z: kart.z, heading: kart.heading, speed: speedOf(kart), lateral: proj.lateral, s: proj.s,
-      barrier: track.barrierAt(proj.lateral, proj.index), lap: { ...lap, config: undefined }, hasGhost: !!ghost, render: view.info(),
+      clearance: track.clearance(kart.x, kart.z, proj), lap: { ...lap, config: undefined }, hasGhost: !!ghost, render: view.info(),
     }),
     autopilot(on) { auto = on; },
+    /** Ставит карт в точку (метры, x — восток, y — север; курс в градусах от востока против часовой). */
+    teleport(x, y, course = 0) { place({ x, z: -y, heading: (-course * Math.PI) / 180 }); },
+    /** Останавливает игру и рисует участок сверху: север вверху, scale пикселей на метр. */
+    topView(area = { x0: -110, x1: 110, y0: -108, y1: 102, scale: 6 }) {
+      frozen = true;
+      document.body.dataset.mode = 'top';
+      for (const id of ['menu', 'pause', 'hud', 'touch']) $(id).hidden = true;
+      $('view').style.cssText = `inset:0 auto auto 0;width:${(area.x1 - area.x0) * area.scale}px;height:${(area.y1 - area.y0) * area.scale}px`;
+      kartMesh.group.visible = false;
+      ghostMesh.group.visible = false;
+      view.renderTop(area);
+    },
     /** Прокручивает симуляцию без отрисовки. */
     fastForward(seconds) { for (let i = 0; i < seconds / PHYSICS_DT && mode === 'racing'; i++) tick(); },
   };

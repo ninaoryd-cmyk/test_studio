@@ -130,53 +130,99 @@ export function step(state, input, surface, dt) {
   };
 }
 
+/** Касания: { nx, nz — наружу, к стенке; over — на сколько карт заступил }. */
+function contacts(state, track, proj) {
+  if (!track.bounds) {
+    const over = Math.abs(proj.lateral) - (track.barrierAt(proj.lateral, proj.index) - KART.radius);
+    if (over <= 0) return [];
+    const c = track.samples[proj.index];
+    const side = Math.sign(proj.lateral);
+    return [{ nx: c.nx * side, nz: c.nz * side, over }];
+  }
+  const out = [];
+  let nearest = null;
+  for (const e of track.bounds.edges) {
+    const k = clamp((state.x - e.ax) * e.tx + (state.z - e.az) * e.tz, 0, e.length);
+    const dx = state.x - e.ax - e.tx * k;
+    const dz = state.z - e.az - e.tz * k;
+    const d = Math.hypot(dx, dz);
+    if (!nearest || d < nearest.d) nearest = { d, e };
+    if (d >= KART.radius) continue;
+    // Прямой участок — нормаль стенки, выпуклый угол — от точки касания
+    const flat = d < 1e-6 || dx * e.nx + dz * e.nz <= 0 || (k > 0 && k < e.length);
+    const side = dx * e.nx + dz * e.nz;
+    out.push(flat
+      ? { nx: -e.nx, nz: -e.nz, over: KART.radius - side }
+      : { nx: -dx / d, nz: -dz / d, over: KART.radius - d });
+  }
+  // Подстраховка: центр оказался снаружи дальше радиуса
+  if (!out.length && nearest.d < 50 && track.clearance(state.x, state.z, proj) < 0) {
+    out.push({ nx: -nearest.e.nx, nz: -nearest.e.nz, over: nearest.d + KART.radius });
+  }
+  return out;
+}
+
+function nearWalls(state, track) {
+  return track.bounds.edges.filter((e) => {
+    const k = clamp((state.x - e.ax) * e.tx + (state.z - e.az) * e.tz, 0, e.length);
+    return Math.hypot(state.x - e.ax - e.tx * k, state.z - e.az - e.tz * k) < KART.radius + 0.5;
+  }).map((e) => ({ nx: -e.nx, nz: -e.nz }));
+}
+
 /**
- * Удерживает карт внутри коридора трассы. proj — проекция положения state на осевую.
- * Возвращает { state, impact }: impact — скорость удара о барьер, м/с (0 — нет касания).
+ * Не выпускает карт за ограждение (bounds) или, если его нет, за коридор трассы.
+ * proj — проекция положения state на осевую.
+ * Возвращает { state, impact }: impact — скорость удара, м/с (0 — нет касания).
  */
 export function collide(state, track, proj, dt) {
-  const limit = track.barrierAt(proj.lateral, proj.index) - KART.radius;
-  const over = Math.abs(proj.lateral) - limit;
-  if (over <= 0) return { state, impact: 0 };
-  const c = track.samples[proj.index];
-  const side = Math.sign(proj.lateral);
-  const nx = c.nx * side; // наружу, к барьеру
-  const nz = c.nz * side;
-  const vn = state.vx * nx + state.vz * nz;
-  let vt = state.vx * c.tx + state.vz * c.tz;
-  const hit = Math.max(0, vn);
-  const drop = hit * 0.5 + 1.2 * dt; // трение о покрышки
-  vt = Math.abs(vt) <= drop ? 0 : vt - Math.sign(vt) * drop;
-  const vnOut = vn > 0 ? -0.18 * vn : vn;
+  const list = contacts(state, track, proj);
+  if (!list.length) return { state, impact: 0 };
+  let { x, z, vx, vz, heading } = state;
+  let impact = 0;
+  for (const { nx, nz, over } of list) {
+    const tx = -nz;
+    const tz = nx;
+    const vn = vx * nx + vz * nz;
+    let vt = vx * tx + vz * tz;
+    const hit = Math.max(0, vn);
+    impact = Math.max(impact, hit);
+    const drop = hit * 0.5 + 1.2 * dt; // трение о стенку
+    vt = Math.abs(vt) <= drop ? 0 : vt - Math.sign(vt) * drop;
+    const vnOut = vn > 0 ? -0.18 * vn : vn;
+    x -= nx * over;
+    z -= nz * over;
+    vx = tx * vt + nx * vnOut;
+    vz = tz * vt + nz * vnOut;
+  }
 
-  // Нос доворачивает вдоль стенки, чтобы карт скользил, а не упирался.
-  let heading = state.heading;
+  // Нос доворачивает вдоль стенки, а в углу — внутрь, чтобы карт не упирался.
+  // Углом считаются и стенки в полуметре: иначе касания чередуются и карт мечется на месте.
+  const walls = track.bounds ? nearWalls(state, track) : list;
+  const corner = walls.length > 1 && walls[0].nx * walls[1].nx + walls[0].nz * walls[1].nz < 0.8;
   const cos = Math.cos(heading);
   const sin = Math.sin(heading);
-  const facing = cos * nx + sin * nz;
+  const facing = Math.max(...(corner ? walls : list).map((c) => cos * c.nx + sin * c.nz));
   if (facing > 0) {
-    const along = cos * c.tx + sin * c.tz >= 0 ? 1 : -1;
-    const cross = (cos * c.tz - sin * c.tx) * along;
-    heading += Math.sign(cross) * (0.4 + 1.6 * facing) * dt;
+    let ax; // куда доворачивать
+    let az;
+    if (corner) {
+      ax = -walls.reduce((sum, c) => sum + c.nx, 0);
+      az = -walls.reduce((sum, c) => sum + c.nz, 0);
+    } else {
+      const { nx, nz } = list[0];
+      const way = cos * -nz + sin * nx < 0 ? -1 : 1;
+      ax = -nz * way;
+      az = nx * way;
+    }
+    heading += (cos * az - sin * ax >= 0 ? 1 : -1) * (0.4 + 1.6 * facing) * dt;
   }
-  return {
-    state: {
-      ...state,
-      x: state.x - nx * over,
-      z: state.z - nz * over,
-      vx: c.tx * vt + nx * vnOut,
-      vz: c.tz * vt + nz * vnOut,
-      heading,
-      yawRate: state.yawRate * Math.exp(-6 * dt),
-    },
-    impact: hit,
-  };
+  return { state: { ...state, x, z, vx, vz, heading, yawRate: state.yawRate * Math.exp(-6 * dt) }, impact };
 }
 
 /** Полный шаг на трассе: покрытие → динамика → барьер. index — подсказка для проекции. */
 export function stepOnTrack(state, input, track, index, dt = PHYSICS_DT) {
   const before = track.project(state.x, state.z, index);
-  const surface = track.surfaceAt(before.lateral, before.index);
+  const surface = track.surfaceAt(before.lateral, before.index, state.x, state.z);
   let next = step(state, input, surface, dt);
   let proj = track.project(next.x, next.z, before.index);
   const res = collide(next, track, proj, dt);
@@ -184,5 +230,5 @@ export function stepOnTrack(state, input, track, index, dt = PHYSICS_DT) {
     next = res.state;
     proj = track.project(next.x, next.z, proj.index);
   }
-  return { state: next, proj, surface: track.surfaceAt(proj.lateral, proj.index), impact: res.impact };
+  return { state: next, proj, surface: track.surfaceAt(proj.lateral, proj.index, next.x, next.z), impact: res.impact };
 }

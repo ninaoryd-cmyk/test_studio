@@ -99,8 +99,10 @@ async function painted(page, clip) {
 try {
   // --- Настольный экран, клавиатура ---
   let page = await open('Настольный 1280×720', { viewport: { width: 1280, height: 720 } });
-  check(await page.locator('#provisional').isVisible(), 'в меню видно предупреждение о временной конфигурации');
-  check(/не совпадают с реальной/.test(await page.locator('#provisional').innerText()), 'предупреждение говорит, что повороты не реальные');
+  check(!(await page.locator('#provisional').isVisible()), 'плашки о временной конфигурации нет');
+  const note = await page.locator('#traced').innerText();
+  check(/спутниковому снимку/.test(note) && /819\sм/.test(note) && /850\sм/.test(note) && /неофициальная/.test(note), 'в меню сказано, откуда взята трасса');
+  check(/^819\sм$/.test(await page.locator('#track-length').innerText()), 'длина круга в меню — из данных');
   await page.waitForTimeout(1500);
   check(await painted(page) > 25, 'canvas не пустой');
   await shot(page, 'desktop-menu');
@@ -140,7 +142,7 @@ try {
   await page.keyboard.press('KeyP');
   await page.click('#restart');
   await mode(page, 'racing');
-  await page.evaluate(() => { globalThis.kart2g.autopilot(true); globalThis.kart2g.fastForward(78); });
+  await page.evaluate(() => { globalThis.kart2g.autopilot(true); globalThis.kart2g.fastForward(72); });
   await page.waitForTimeout(900);
   const l = await snap(page);
   check(l.lap.laps >= 1 && l.lap.best && l.hasGhost, `автопилот проехал круг в браузере: ${l.lap.best?.time.toFixed(2)} с, есть призрак`);
@@ -161,16 +163,33 @@ try {
   let outside = 0;
   for (let i = 0; i < 40; i++) {
     const q = await page.evaluate(() => { globalThis.kart2g.fastForward(1); return globalThis.kart2g.snapshot(); });
-    if (Math.abs(q.lateral) > q.barrier + 0.05) outside++;
+    if (q.clearance < 0.6) outside++;
   }
-  check(outside === 0, 'на полном газу без руля карт не выходит за барьеры');
+  check(outside === 0, 'на полном газу без руля карт не выходит за ограждение');
   await page.keyboard.up('KeyW');
   await page.click('#btn-reset');
   check(Math.abs((await snap(page)).lateral) < 0.3, 'кнопка сброса возвращает на осевую');
 
+  // Характерные места: примыкания, забор, стенка пит-лейна, поребрики
+  await page.keyboard.press('KeyC');
+  for (const [name, x, y, course] of [['junction', 28, 2, 97], ['junction-south', 10, -69.5, 180], ['fence', 70, 78, 50], ['pit-wall', -66, 40, 268], ['infield', -10, -30, 60]]) {
+    await page.evaluate((a) => globalThis.kart2g.teleport(...a), [x, y, course]);
+    await page.waitForTimeout(500);
+    await shot(page, `place-${name}`);
+  }
+
   await page.reload();
   await mode(page, 'menu');
   check(/\d:\d\d\.\d\d/.test(await page.locator('#menu-best').innerText()), 'лучший круг сохранился после перезагрузки');
+  await page.context().close();
+
+  // --- Вид сверху для сверки со снимком: 6 пикселей на метр, север вверху ---
+  page = await open('Вид сверху', { viewport: { width: 1320, height: 1260 }, deviceScaleFactor: 1 });
+  await page.evaluate(() => globalThis.kart2g.topView());
+  await page.waitForTimeout(300);
+  const size = await page.evaluate(() => { const c = document.getElementById('view'); return [c.width, c.height, c.clientWidth, c.clientHeight].join(); });
+  check(size === '1320,1260,1320,1260', 'top.png: 1320×1260, x −110…110, y −108…102 м');
+  await shot(page, 'top');
   await page.context().close();
 
   // --- Телефон ---
@@ -179,7 +198,7 @@ try {
     await page.waitForTimeout(1200);
     const box = await page.locator('#start').boundingBox();
     check(box.y >= 0 && box.y + box.height <= height, 'кнопка «Старт» видна без прокрутки');
-    check(await page.locator('#provisional').isVisible(), 'предупреждение о временной конфигурации на месте');
+    check(await page.locator('#traced').isVisible(), 'пояснение о трассе видно');
     check(await painted(page, { x: 0, y: 0, ...(name === 'portrait' ? { width, height: 200 } : { width, height }) }) > 25, 'за меню видна трасса');
     await shot(page, `phone-${name}-menu`);
     await page.tap('#start');

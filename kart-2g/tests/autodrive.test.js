@@ -26,7 +26,7 @@ function session(track) {
     return out;
   };
   return {
-    run, out,
+    run, out, drive,
     get kart() { return kart; },
     get proj() { return proj; },
     reset() { // как в main.js: ближайшая точка осевой, нулевая скорость
@@ -38,7 +38,7 @@ function session(track) {
   };
 }
 
-test('автопроезд: действительные круги за 40–65 с без касаний барьеров', (t) => {
+test('автопроезд: действительные круги за 40–65 с без касаний ограждения', (t) => {
   const { laps, vmax, maxLateral, impacts } = session(realTrack()).run(140);
   t.diagnostic(`круги: ${laps.map((l) => l.time.toFixed(2)).join(', ')} с; макс. скорость ${(vmax * 3.6).toFixed(1)} км/ч; уход от осевой ${maxLateral.toFixed(2)} м`);
   assert.ok(laps.length >= 2);
@@ -55,8 +55,7 @@ test('хаотичная езда не выводит за участок, по�
   let n = 0;
   s.run(120, () => {
     if (n++ % 60 === 0) input = { throttle: rnd() < 0.85 ? 1 : 0, brake: rnd() < 0.1 ? 1 : 0, steer: rnd() * 2 - 1 };
-    const lim = track.barrierAt(s.proj.lateral, s.proj.index);
-    assert.ok(Math.abs(s.proj.lateral) <= lim + 0.05);
+    assert.ok(track.clearance(s.kart.x, s.kart.z) > 0.6);
     return input;
   });
   assert.ok(s.out.impacts > 0, 'проверка должна задеть барьер');
@@ -68,23 +67,43 @@ test('хаотичная езда не выводит за участок, по�
   assert.ok(s.out.laps.some((l) => l.valid && l.time < 65));
 });
 
-test('из любой точки у барьера, носом в стенку, автопилот выезжает без сброса', () => {
+test('срезка через газон не даёт действительного круга', () => {
+  const track = realTrack();
+  // Со стартовой прямой напрямик к разным местам трассы, дальше автопилот по осевой
+  for (const [x, y] of [[28, 10], [49, 0], [30, -40], [-1, 25], [-45, 30], [70, 30], [-62, 60]]) {
+    const s = session(track);
+    s.run(6);
+    let arrived = false;
+    s.run(60, (kart, proj) => {
+      if (!arrived && Math.hypot(kart.x - x, kart.z + y) < 5) arrived = true;
+      if (arrived) return s.drive(kart, proj);
+      const want = Math.atan2(-y - kart.z, x - kart.x);
+      const d = Math.atan2(Math.sin(want - kart.heading), Math.cos(want - kart.heading));
+      return { throttle: Math.abs(d) > 1 ? 0.4 : 1, brake: 0, steer: Math.max(-1, Math.min(1, d * 2)) };
+    });
+    assert.ok(arrived, `не доехал до ${x},${y}`);
+    // Первый действительный круг возможен только полным проездом от линии до линии
+    for (const l of s.out.laps) assert.ok(!l.valid || l.time > 50, `${x},${y}: ${l.time}`);
+    const first = s.out.laps[0];
+    assert.ok(!first || !first.valid, `${x},${y}: первый же круг засчитан`);
+  }
+});
+
+test('от ограждения, носом в стенку, автопилот возвращается на трассу без сброса', () => {
   const track = realTrack();
   const drive = createAutopilot(track);
-  for (let i = 0; i < track.samples.length; i += 23) {
-    for (const side of [-1, 1]) {
-      const c = track.samples[i];
-      const d = side * (track.barriers[side > 0 ? 1 : 0][i] - 0.7);
-      let kart = createKart({ x: c.x + c.nx * d, z: c.z + c.nz * d, heading: c.heading + side * 1.4 });
-      let proj = track.project(kart.x, kart.z, i);
-      const from = proj.s;
-      for (let k = 0; k < 12 / DT; k++) {
+  for (const e of track.bounds.edges) {
+    for (const u of [0.05, 0.5, 0.95]) {
+      const x = e.ax + e.tx * e.length * u + e.nx * 1.2;
+      const z = e.az + e.tz * e.length * u + e.nz * 1.2;
+      let kart = createKart({ x, z, heading: Math.atan2(-e.nz, -e.nx) + 0.2 });
+      let proj = track.project(x, z);
+      for (let k = 0; k < 40 / DT; k++) {
         const r = stepOnTrack(kart, drive(kart, proj), track, proj.index);
         kart = r.state;
         proj = r.proj;
       }
-      const along = (proj.s - from + track.length) % track.length;
-      assert.ok(along > 25 && along < track.length / 2, `s=${i} сторона ${side}: проехал ${along.toFixed(1)} м`);
+      assert.ok(Math.abs(proj.lateral) < 3 && speedOf(kart) > 4, `стенка ${track.bounds.edges.indexOf(e)}, ${u}: ${proj.lateral.toFixed(1)} м от осевой, ${speedOf(kart).toFixed(1)} м/с`);
     }
   }
 });

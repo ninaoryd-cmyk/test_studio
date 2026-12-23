@@ -1,29 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildTrack, measureTrack, validateTrack, KERB_WIDTH } from '../js/core/track.js';
-import { loadTrackJson, ovalJson, realTrack } from './helpers.js';
+import { loadTrackJson, ovalJson, corridorTrack, realTrack } from './helpers.js';
 
-test('временная трасса проходит валидатор и помечена как временная', () => {
+test('файл реальной трассы проходит валидатор', () => {
   const json = loadTrackJson();
   assert.deepEqual(validateTrack(json), { ok: true, errors: [] });
-  assert.equal(json.provisional, true);
+  assert.equal(json.provisional, false);
+  assert.equal(json.direction, 'ccw');
 });
 
-test('временная трасса: 850 ± 10 м, радиус ≥ 5 м, асфальт ≥ 8 м от границы', () => {
-  const json = loadTrackJson();
-  const m = measureTrack(json);
-  assert.ok(Math.abs(m.length - 850) <= 10, `длина ${m.length}`);
+test('реальная трасса: около 819 м, радиус ≥ 5 м, против часовой', () => {
+  const m = measureTrack(loadTrackJson());
+  assert.ok(Math.abs(m.length - 819) < 2, `длина ${m.length}`);
   assert.ok(m.minRadius >= 5, `радиус ${m.minRadius}`);
-  let min = Infinity;
-  for (const c of m.samples) {
-    json.site.forEach((a, i) => {
-      const b = json.site[(i + 1) % json.site.length];
-      const ex = b.x - a.x;
-      const ey = b.y - a.y;
-      min = Math.min(min, Math.abs((c.x - a.x) * ey - (-c.z - a.y) * ex) / Math.hypot(ex, ey) - c.w / 2);
-    });
-  }
-  assert.ok(min >= 8, `до границы ${min}`);
+  assert.ok(Math.abs(m.turn + 2 * Math.PI) < 1e-6);
 });
 
 test('овал: длина, кривизна и направление', () => {
@@ -75,24 +66,99 @@ test('project: s, знак lateral, локальный поиск совпада
   }
 });
 
-test('surfaceAt: асфальт, поребрик только там, где он есть, трава', () => {
-  const t = realTrack();
-  const half = 4;
+/** Поверхность в точке (x — восток, y — север). */
+const surface = (t, x, y) => {
+  const p = t.project(x, -y);
+  return t.surfaceAt(p.lateral, p.index, x, -y);
+};
+
+test('поребрики без поля kerbs ставятся сами, с полем — только из данных', () => {
+  const t = corridorTrack();
   const kerb = t.samples.findIndex((_, i) => t.kerbs[1][i]);
-  const plain = t.samples.findIndex((_, i) => !t.kerbs[1][i]);
+  const half = t.samples[kerb].w / 2;
   assert.equal(t.surfaceAt(0, kerb), 'asphalt');
   assert.equal(t.surfaceAt(half + KERB_WIDTH / 2, kerb), 'kerb');
-  assert.equal(t.surfaceAt(half + KERB_WIDTH / 2, plain), 'grass');
   assert.equal(t.surfaceAt(half + KERB_WIDTH + 0.2, kerb), 'grass');
-  assert.equal(t.surfaceAt(-half - 3, plain), 'grass');
+  const none = buildTrack({ ...loadTrackJson(), kerbs: [] });
+  assert.ok(none.kerbs.every((side) => side.every((w) => w === 0)));
 });
 
-test('барьеры: не на асфальте, внутри участка, коридоры соседей не перекрываются', () => {
+test('каждый поребрик из данных лежит на своей стороне между from и to', () => {
+  const json = loadTrackJson();
   const t = realTrack();
+  json.kerbs.forEach((k, i) => {
+    const a = t.project(k.from.x, -k.from.y);
+    const b = t.project(k.to.x, -k.to.y);
+    const sign = k.side === 'right' ? 1 : -1;
+    assert.ok(a.lateral * sign > 0 && b.lateral * sign > 0, `kerbs[${i}]: точки с другой стороны ленты`);
+    const len = (b.s - a.s + t.length) % t.length;
+    assert.ok(len > 3 && len < 160, `kerbs[${i}]: длина ${len}`);
+    const width = k.width ?? 1.2;
+    for (let d = 1; d < len - 1; d += 2) {
+      const c = t.at(a.s + d);
+      const s = t.samples[c.index];
+      assert.equal(t.surfaceAt(sign * (s.w / 2 + width - 0.1), c.index), 'kerb', `kerbs[${i}] +${d} м`);
+      assert.equal(t.surfaceAt(sign * (s.w / 2 + width + 0.1), c.index), 'grass', `kerbs[${i}] +${d} м`);
+    }
+  });
+});
+
+test('поребрик у (−64.5, −40) справа есть, напротив слева на старте прямой — нет', () => {
+  const t = realTrack();
+  const p = t.project(-64.5, 40); // сама точка — на кромке асфальта
+  const edge = t.samples[p.index].w / 2;
+  assert.ok(Math.abs(p.lateral - edge) < 0.5);
+  assert.equal(t.surfaceAt(edge + 0.6, p.index), 'kerb');
+  const q = t.project(-66, 20); // s ≈ 26: слева поребрик начинается только с s ≈ 41
+  const c = t.samples[q.index + 3];
+  assert.equal(t.surfaceAt(c.w / 2 + 0.5, q.index + 3), 'kerb');
+  assert.equal(t.surfaceAt(-c.w / 2 - 0.5, q.index + 3), 'grass');
+  // Восточная прямая и вся верхняя: снаружи (справа) сплошной поребрик
+  for (const [x, y] of [[71, 30], [30, 71]]) {
+    const { index } = t.project(x, -y);
+    assert.equal(t.surfaceAt(t.samples[index].w / 2 + 0.6, index), 'kerb', `${x},${y}`);
+    assert.equal(t.surfaceAt(-t.samples[index].w / 2 - 0.6, index), 'grass', `${x},${y}`);
+  }
+});
+
+test('перемычки дают асфальт, пит-лейн и газон — нет', () => {
+  const t = realTrack();
+  for (const [x, y] of [[-20, -15], [-37.5, -30], [58, 22.5], [40, -27], [-8, -55], [-40, -50]]) {
+    assert.equal(surface(t, x, y), 'asphalt', `${x},${y}`);
+  }
+  for (const [x, y] of [[-20, -30], [35, 10], [60, -80], [-79, 10], [-71.5, 68]]) {
+    assert.equal(surface(t, x, y), 'grass', `${x},${y}`);
+  }
+  assert.equal(t.extras.find((e) => e.id === 'pit-lane').drivable, false);
+});
+
+test('project находит новый участок, когда карт уехал через газон', () => {
+  const t = realTrack();
+  let index = t.project(-64, 20).index;
+  for (let x = -64; x <= 20; x += 0.2) {
+    const p = t.project(x, 10, index);
+    const full = t.project(x, 10);
+    assert.ok(Math.abs(Math.abs(p.lateral) - Math.abs(full.lateral)) < 0.5, `x=${x}: ${p.lateral} против ${full.lateral}`);
+    index = p.index;
+  }
+  assert.ok(Math.abs(t.samples[index].x - 28) < 3);
+});
+
+test('валидатор проверяет bounds, kerbs и extras', () => {
+  const json = loadTrackJson();
+  const errs = (patch) => validateTrack({ ...json, ...patch }).errors.join('; ');
+  assert.match(errs({ bounds: json.bounds.map((p) => ({ ...p, x: p.x * 0.9 })) }), /bounds/);
+  assert.match(errs({ bounds: [{ x: 0, y: 0 }] }), /bounds/);
+  assert.match(errs({ kerbs: [{ side: 'top', from: { x: 0, y: 0 }, to: { x: 1, y: 1 } }] }), /kerbs\[0\]/);
+  assert.match(errs({ extras: [{ points: [{ x: 0, y: 0 }] }] }), /extras\[0\]/);
+});
+
+test('без bounds: барьеры не на асфальте, коридоры соседей не перекрываются', () => {
+  const t = corridorTrack();
   for (const side of [0, 1]) {
     t.samples.forEach((c, i) => {
       const d = t.barriers[side][i];
-      assert.ok(d >= c.w / 2 + 1, `s=${i}: барьер ${d}`);
+      assert.ok(d >= c.w / 2 + 0.8, `s=${i}: барьер ${d}`);
       assert.ok(d <= c.w / 2 + 6 + 1e-9);
       const sign = side ? 1 : -1;
       const full = t.project(c.x + c.nx * sign * d, c.z + c.nz * sign * d);
@@ -101,18 +167,15 @@ test('барьеры: не на асфальте, внутри участка, �
   }
 });
 
-test('здания не стоят в коридоре трассы', () => {
+test('здания стоят за ограждением', () => {
   const t = realTrack();
-  for (const p of t.props.filter((q) => q.type === 'building')) {
+  for (const p of t.props) {
     const a = ((p.rot ?? 0) * Math.PI) / 180;
     for (let u = -0.5; u <= 0.5; u += 0.1) {
       for (const v of [-0.5, 0.5]) {
-        const lx = u * p.w;
-        const ly = v * p.d;
-        const x = p.x + lx * Math.cos(a) - ly * Math.sin(a);
-        const y = p.y + lx * Math.sin(a) + ly * Math.cos(a);
-        const q = t.project(x, -y);
-        assert.ok(Math.abs(q.lateral) > t.barrierAt(q.lateral, q.index) + 0.7, `${p.label}: ${q.lateral}`);
+        const x = p.x + u * p.w * Math.cos(a) - v * p.d * Math.sin(a);
+        const y = p.y + u * p.w * Math.sin(a) + v * p.d * Math.cos(a);
+        assert.ok(t.clearance(x, -y) < -1, `${p.label}: ${t.clearance(x, -y)}`);
       }
     }
   }

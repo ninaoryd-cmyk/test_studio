@@ -14,3 +14,9 @@ export function ovalJson(r = 20, overrides = {}) {
 }
 
 export const realTrack = () => buildTrack(loadTrackJson());
+
+/** Та же осевая без ограждения и поребриков — прежний режим с коридором барьеров. */
+export function corridorTrack() {
+  const { bounds, kerbs, extras, ...json } = loadTrackJson();
+  return buildTrack(json);
+}

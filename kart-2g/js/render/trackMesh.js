@@ -1,36 +1,38 @@
 // Всё, что строится из данных трассы: асфальт, поребрики, обочина, покрышки, ворота старта, props.
 import * as THREE from 'three';
-import { KERB_WIDTH } from '../core/track.js';
+import { onExtra } from '../core/track.js';
 import { box, canvasTexture, merge, part, random } from './geometry.js';
 
 const LINE = 0.16;
+// Плоские слои: земля ниже перемычек, перемычки ниже основной ленты (y = 0)
+export const GROUND_Y = -0.06;
+export const EXTRA_Y = -0.02;
 const FONT = '"Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", Arial, sans-serif';
 
 /**
  * Лента вдоль трассы. band(i) → { a, b, ya, yb, color } для участка i→i+1
  * (a < b — смещения вправо от осевой) или null, если на участке ленты нет.
+ * Текстура привязана к координатам сцены, поэтому на стыках полос нет швов.
  */
-function ribbon(track, band) {
+function ribbon({ samples, open = false }, band) {
   const pos = [];
   const col = [];
   const uv = [];
-  const n = track.samples.length;
+  const n = samples.length;
   const c = new THREE.Color();
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < (open ? n - 1 : n); i++) {
     const q = band(i, (i + 1) % n);
     if (!q) continue;
-    const s0 = track.samples[i];
-    const s1 = track.samples[(i + 1) % n];
-    const P = (s, off, y) => [s.x + s.nx * off, s.y + y, s.z + s.nz * off];
+    const s0 = samples[i];
+    const s1 = samples[(i + 1) % n];
+    const P = (s, off, y) => [s.x + s.nx * off, (s.y ?? 0) + y, s.z + s.nz * off];
     const [a0, b0, a1, b1] = [q.a0 ?? q.a, q.b0 ?? q.b, q.a1 ?? q.a, q.b1 ?? q.b];
     const A = P(s0, a0, q.ya ?? 0);
     const B = P(s0, b0, q.yb ?? q.ya ?? 0);
     const C = P(s1, a1, q.ya ?? 0);
     const D = P(s1, b1, q.yb ?? q.ya ?? 0);
     pos.push(...A, ...B, ...C, ...B, ...D, ...C);
-    const v0 = i / 5;
-    const v1 = (i + 1) / 5;
-    uv.push(a0 / 5, v0, b0 / 5, v0, a1 / 5, v1, b0 / 5, v0, b1 / 5, v1, a1 / 5, v1);
+    for (const p of [A, B, C, B, D, C]) uv.push(p[0] / 5, p[2] / 5);
     const paint = (v) => { c.set(v).toArray(paint.out, 0); col.push(...paint.out); };
     paint.out = [0, 0, 0];
     const [ca0, cb0, ca1, cb1] = q.colors ?? [q.color, q.color, q.color, q.color];
@@ -55,10 +57,12 @@ function racingLine(track) {
   });
 }
 
+const CLEAN = '#7d8288'; // асфальт без накатанной резины
+
 function asphalt(track) {
   const line = racingLine(track);
   const strips = 14;
-  const clean = new THREE.Color('#7d8288');
+  const clean = new THREE.Color(CLEAN);
   const rubber = new THREE.Color('#565a60');
   const shade = (off, i) => {
     const d = (off - line[i]) / 1.25;
@@ -85,6 +89,7 @@ function asphalt(track) {
   });
   grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
   grain.anisotropy = 4;
+  parts.push(...extraRibbons(track));
   return new THREE.Mesh(concat(parts), new THREE.MeshLambertMaterial({ vertexColors: true, map: grain }));
 }
 
@@ -101,39 +106,118 @@ function concat(geometries) {
   return out;
 }
 
-/** Кромочные линии, поребрики и трава до барьера — смежные полосы без наложений. */
+/** Перемычки и пит-лейн: тот же асфальт чуть ниже ленты; кромка прерывается на примыканиях. */
+function extraRibbons(track) {
+  const parts = [];
+  track.extras.forEach((e, k) => {
+    const y = EXTRA_Y - k * 0.004; // у каждой свой уровень: на пересечениях ничего не мерцает
+    const half = e.width / 2;
+    const road = { samples: e.samples, open: true };
+    parts.push(ribbon(road, () => ({ a: LINE - half, b: half - LINE, ya: y, color: CLEAN })));
+    for (const side of [-1, 1]) {
+      const [a, b] = side > 0 ? [half - LINE, half] : [-half, LINE - half];
+      parts.push(ribbon(road, (i) => {
+        const p = e.samples[i];
+        const x = p.x + p.nx * half * side;
+        const z = p.z + p.nz * half * side;
+        const joined = track.extras.some((o) => o !== e && onExtra(o, x, z, 0.1));
+        return { a, b, ya: y, color: joined ? CLEAN : '#f2f3ee' };
+      }));
+    }
+  });
+  return parts;
+}
+
+/** Кромочные линии, поребрики и, если трасса идёт в коридоре, трава до барьера. */
 function borders(track) {
   const parts = [];
   for (const side of [0, 1]) {
     const span = (lo, hi) => (side ? { a: lo, b: hi } : { a: -hi, b: -lo });
     const half = (i) => track.samples[i].w / 2;
-    const kerb = (i) => track.kerbs[side][i] === 1;
+    const kerb = (i) => track.kerbs[side][i];
     const ends = (i, j, lo, hi) => {
       const p = span(lo(i), hi(i));
       const q = span(lo(j), hi(j));
       return { a0: p.a, b0: p.b, a1: q.a, b1: q.b };
     };
     parts.push(ribbon(track, (i, j) => ({ ...ends(i, j, (k) => half(k) - LINE, half), color: '#f2f3ee' })));
-    // Поребрик приподнят к внешнему краю
+    // Плоский крашеный поребрик
     parts.push(ribbon(track, (i, j) => kerb(i) && {
-      ...ends(i, j, half, (k) => half(k) + KERB_WIDTH),
-      ya: side ? 0 : 0.09,
-      yb: side ? 0.09 : 0,
+      ...ends(i, j, half, (k) => half(k) + kerb(i)),
       color: Math.floor(i / 2) % 2 ? '#d5301f' : '#f6f4ec',
     }));
+    if (!track.barriers) continue;
     parts.push(ribbon(track, (i, j) => ({
-      ...ends(i, j, (k) => half(k) + (kerb(i) ? KERB_WIDTH : 0), (k) => track.barriers[side][k] + 0.75),
+      ...ends(i, j, (k) => half(k) + kerb(i), (k) => track.barriers[side][k] + 0.75),
       color: Math.floor(i / 8) % 2 ? '#74a549' : '#7cad4f',
     })));
   }
   return new THREE.Mesh(concat(parts), new THREE.MeshLambertMaterial({ vertexColors: true }));
 }
 
-/** Стенка из покрышек вдоль барьера. Один инстанс — стопка из двух покрышек. */
-function tyres(track) {
+/** Стопки покрышек. Один инстанс — две покрышки; куски по клеткам сцены отсекаются целиком. */
+function tyreStacks(spots) {
   const profile = [[0.29, 0], [0.33, 0.14], [0.28, 0.3], [0.33, 0.46], [0.28, 0.58], [0.15, 0.58]];
   const stack = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 8);
   const material = new THREE.MeshLambertMaterial({ color: '#ffffff', flatShading: true });
+  const chunks = new Map();
+  spots.forEach((p) => {
+    const id = `${Math.floor(p.x / 55)},${Math.floor(p.z / 55)}`;
+    if (!chunks.has(id)) chunks.set(id, []);
+    chunks.get(id).push(p);
+  });
+  const group = new THREE.Group();
+  const m = new THREE.Matrix4();
+  const c = new THREE.Color();
+  for (const list of chunks.values()) {
+    const mesh = new THREE.InstancedMesh(stack, material, list.length);
+    list.forEach((p, i) => {
+      mesh.setMatrixAt(i, m.makeRotationY(i * 0.7).setPosition(p.x, p.y, p.z));
+      mesh.setColorAt(i, c.set(p.color));
+    });
+    mesh.computeBoundingSphere();
+    group.add(mesh);
+  }
+  return group;
+}
+
+/** Ограждение участка из bounds: стенка из покрышек или глухой забор с баннерами. */
+function walls(track) {
+  const group = new THREE.Group();
+  const stacks = [];
+  const parts = [];
+  for (const e of track.bounds.edges) {
+    // Всё стоит снаружи линии bounds: карт касается именно её
+    const at = (d, out) => [e.ax + e.tx * d - e.nx * out, e.az + e.tz * d - e.nz * out];
+    if (e.wall === 'tyres') {
+      const count = Math.max(1, Math.round(e.length / 0.64));
+      for (let i = 0; i < count; i++) {
+        const [x, z] = at(((i + 0.5) * e.length) / count, 0.34);
+        stacks.push({ x, y: GROUND_Y, z, color: Math.floor(stacks.length / 4) % 2 ? '#efece4' : '#cf3a28' });
+      }
+      continue;
+    }
+    const turn = -Math.atan2(e.tz, e.tx);
+    const [mx, mz] = at(e.length / 2, 0.06);
+    parts.push(part(box(e.length + 0.1, 2, 0.08), '#c9cdd0', { at: [mx, 1 + GROUND_Y, mz], rot: [0, turn, 0] }));
+    parts.push(part(box(e.length + 0.1, 0.07, 0.14), '#a4aaaf', { at: [mx, 2.02, mz], rot: [0, turn, 0] }));
+    // Баннеры без надписей и столбы
+    const bays = Math.max(1, Math.round(e.length / 6.5));
+    for (let i = 0; i < bays; i++) {
+      const [px, pz] = at((i * e.length) / bays, 0.02);
+      parts.push(part(box(0.1, 2.05, 0.1), '#a4aaaf', { at: [px, 1, pz], rot: [0, turn, 0] }));
+      if (i % 3 === 2) continue;
+      const [bx, bz] = at(((i + 0.5) * e.length) / bays, 0.0);
+      parts.push(part(box((e.length / bays) * 0.8, 1.05, 0.05), i % 3 ? '#f4f5f3' : '#2a3036', { at: [bx, 1.1, bz], rot: [0, turn, 0] }));
+    }
+  }
+  if (parts.length) group.add(new THREE.Mesh(merge(parts), new THREE.MeshLambertMaterial({ vertexColors: true })));
+  if (stacks.length) group.add(tyreStacks(stacks));
+  return group;
+}
+
+/** Покрышки вдоль коридора — для трасс без bounds. */
+function corridorTyres(track) {
   const spots = [];
   const grid = new Map();
   const key = (x, z) => `${Math.round(x / 0.6)},${Math.round(z / 0.6)}`;
@@ -178,26 +262,7 @@ function tyres(track) {
     if (outer) return Math.floor(k / 4) % 2 ? '#e8e6df' : '#cf3a28';
     return Math.floor(k / 14) % 6 === 0 ? '#e9c52b' : '#43474c';
   };
-  // Куски по клеткам сцены: невидимые отсекаются целиком
-  const chunks = new Map();
-  spots.forEach((p, k) => {
-    const id = `${Math.floor(p.x / 55)},${Math.floor(p.z / 55)}`;
-    if (!chunks.has(id)) chunks.set(id, []);
-    chunks.get(id).push({ ...p, color: paint(p, k) });
-  });
-  const group = new THREE.Group();
-  const m = new THREE.Matrix4();
-  const c = new THREE.Color();
-  for (const list of chunks.values()) {
-    const mesh = new THREE.InstancedMesh(stack, material, list.length);
-    list.forEach((p, i) => {
-      mesh.setMatrixAt(i, m.makeRotationY(i * 0.7).setPosition(p.x, p.y, p.z));
-      mesh.setColorAt(i, c.set(p.color));
-    });
-    mesh.computeBoundingSphere();
-    group.add(mesh);
-  }
-  return group;
+  return tyreStacks(spots.map((p, k) => ({ ...p, color: paint(p, k) })));
 }
 
 function startLine(track) {
@@ -221,6 +286,9 @@ function startLine(track) {
   line.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
   line.position.y = 0.02;
   group.add(line);
+
+  // На открытом участке стойки мешали бы проезду — остаётся только линия
+  if (track.bounds) return group;
 
   // Ворота: стойки за барьерами, чтобы в них нельзя было врезаться
   const left = -(track.barriers[0][p.index] + 1.1);
@@ -258,15 +326,14 @@ function building(p) {
   const group = new THREE.Group();
   const { w = 10, d = 6, h = 3.5 } = p;
   const parts = [
-    part(box(w, h, d), '#e9e7df', { at: [0, h / 2, 0] }),
-    part(box(w + 0.9, 0.3, d + 0.9), '#3b4a58', { at: [0, h + 0.15, 0] }),
-    part(box(w + 0.05, 0.5, d + 0.05), '#d5301f', { at: [0, h - 0.35, 0] }),
+    part(box(w, h, d), '#6d747a', { at: [0, h / 2, 0] }),
+    part(box(w + 0.5, 0.22, d + 0.5), '#c3c8cb', { at: [0, h + 0.11, 0] }),
   ];
   const doors = Math.max(1, Math.floor(w / 4.2));
   for (let i = 0; i < doors; i++) {
     const x = ((i + 0.5) / doors - 0.5) * (w - 0.6);
     for (const z of [-1, 1]) {
-      parts.push(part(box((w / doors) * 0.68, h * 0.56, 0.12), i % 2 ? '#5c6a76' : '#6a7986', { at: [x, h * 0.28, (z * d) / 2] }));
+      parts.push(part(box((w / doors) * 0.68, h * 0.56, 0.12), i % 2 ? '#949ca2' : '#a0a7ac', { at: [x, h * 0.28, (z * d) / 2] }));
     }
   }
   group.add(new THREE.Mesh(merge(parts), new THREE.MeshLambertMaterial({ vertexColors: true })));
@@ -288,14 +355,15 @@ function building(p) {
       group.add(sign);
     }
   }
-  group.position.set(p.x, -0.1, -p.y);
+  group.position.set(p.x, GROUND_Y, -p.y);
   group.rotation.y = ((p.rot ?? 0) * Math.PI) / 180;
   return group;
 }
 
 export function createTrackMesh(track) {
   const group = new THREE.Group();
-  group.add(asphalt(track), borders(track), tyres(track), startLine(track));
+  group.add(asphalt(track), borders(track), startLine(track));
+  group.add(track.bounds ? walls(track) : corridorTyres(track));
   for (const p of track.props) if (p.type === 'building') group.add(building(p));
   return group;
 }

@@ -6,7 +6,7 @@
 
 const STEP = 1;            // шаг пересэмплирования, м
 export const RUNOFF = 6;   // вылет от края асфальта до барьера, м
-export const KERB_WIDTH = 0.9;
+export const KERB_WIDTH = 1.2; // ширина поребрика по умолчанию, м
 const CUT_MARGIN = 1.5;    // дальше края на столько — срезка
 const WALL_HALF = 0.35;    // полутолщина стенки из покрышек
 
@@ -161,18 +161,21 @@ function buildBarriers(samples, site) {
   return out;
 }
 
-/** Поребрики: внутри поворота на всей дуге, снаружи — на выходе. */
-function buildKerbs(samples, barriers) {
+/**
+ * Ширина поребрика в каждой точке, [слева, справа]; 0 — поребрика нет.
+ * Этот вариант — для трасс без поля kerbs: внутри поворота на всей дуге, снаружи — на выходе.
+ */
+function autoKerbs(samples, barriers) {
   const n = samples.length;
-  const out = [new Uint8Array(n), new Uint8Array(n)];
+  const out = [new Float64Array(n), new Float64Array(n)];
   for (let i = 0; i < n; i++) {
     const k = samples[i].curvature;
     if (Math.abs(k) < 1 / 42) continue;
     const inner = k > 0 ? 1 : 0;
-    for (let d = -4; d <= 4; d++) out[inner][mod(i + d, n)] = 1;
-    for (let d = 4; d <= 14; d++) out[1 - inner][mod(i + d, n)] = 1;
+    for (let d = -4; d <= 4; d++) out[inner][mod(i + d, n)] = KERB_WIDTH;
+    for (let d = 4; d <= 14; d++) out[1 - inner][mod(i + d, n)] = KERB_WIDTH;
   }
-  for (let side = 0; side < 2; side++) {
+  for (let side = 0; barriers && side < 2; side++) {
     for (let i = 0; i < n; i++) {
       if (barriers[side][i] < samples[i].w / 2 + KERB_WIDTH + 0.1) out[side][i] = 0;
     }
@@ -180,12 +183,83 @@ function buildKerbs(samples, barriers) {
   return out;
 }
 
+/** Поребрики из данных: между проекциями from и to по ходу движения, с указанной стороны. */
+function dataKerbs(list, samples, projectS, step) {
+  const n = samples.length;
+  const out = [new Float64Array(n), new Float64Array(n)];
+  for (const k of list) {
+    const from = Math.round(projectS(k.from) / step);
+    const to = Math.round(projectS(k.to) / step);
+    const side = out[k.side === 'right' ? 1 : 0];
+    for (let d = 0; d <= mod(to - from, n); d++) side[mod(from + d, n)] = k.width ?? KERB_WIDTH;
+  }
+  return out;
+}
+
+/** Перемычка: незамкнутый Catmull-Rom через точки, шаг около 1 м, с нормалями. */
+function buildExtra(e) {
+  const p = e.points;
+  const line = [];
+  for (let i = 0; i + 1 < p.length; i++) {
+    const [a, b] = [p[i], p[i + 1]];
+    const before = p[i - 1] ?? { x: 2 * a.x - b.x, y: 2 * a.y - b.y };
+    const after = p[i + 2] ?? { x: 2 * b.x - a.x, y: 2 * b.y - a.y };
+    const parts = Math.max(1, Math.round(Math.hypot(b.x - a.x, b.y - a.y) / STEP));
+    for (let k = 0; k < parts; k++) {
+      const q = catmullRom(before, a, b, after, k / parts);
+      line.push({ x: q.x, z: -q.y });
+    }
+  }
+  line.push({ x: p.at(-1).x, z: -p.at(-1).y });
+  line.forEach((c, i) => {
+    const a = line[Math.max(0, i - 1)];
+    const b = line[Math.min(line.length - 1, i + 1)];
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    c.nx = -(b.z - a.z) / len;
+    c.nz = (b.x - a.x) / len;
+  });
+  return { id: e.id, width: e.width ?? 6, drivable: e.drivable !== false, samples: line };
+}
+
+/** Лежит ли точка на полотне перемычки. */
+export function onExtra(extra, x, z, margin = 0) {
+  const r2 = (extra.width / 2 + margin) ** 2;
+  const s = extra.samples;
+  for (let i = 0; i + 1 < s.length; i++) {
+    const ex = s[i + 1].x - s[i].x;
+    const ez = s[i + 1].z - s[i].z;
+    const k = clamp(((x - s[i].x) * ex + (z - s[i].z) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
+    if ((x - s[i].x - ex * k) ** 2 + (z - s[i].z - ez * k) ** 2 <= r2) return true;
+  }
+  return false;
+}
+
+/** Отрезки ограждения с нормалью внутрь участка. */
+function buildBounds(points) {
+  const pts = points.map((p) => ({ x: p.x, z: -p.y }));
+  const area = pts.reduce((sum, a, i) => {
+    const b = pts[(i + 1) % pts.length];
+    return sum + a.x * b.z - b.x * a.z;
+  }, 0);
+  const sign = area > 0 ? 1 : -1;
+  const edges = pts.map((a, i) => {
+    const b = pts[(i + 1) % pts.length];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    const tx = (b.x - a.x) / len;
+    const tz = (b.z - a.z) / len;
+    return { ax: a.x, az: a.z, bx: b.x, bz: b.z, tx, tz, nx: -tz * sign, nz: tx * sign, length: len, wall: points[i].wall ?? 'fence' };
+  });
+  return { points: pts, edges };
+}
+
 export function buildTrack(json) {
   const { samples, length, step } = resample(json);
   const n = samples.length;
   const site = json.site?.length >= 3 ? json.site.map((p) => ({ x: p.x, z: -p.y })) : null;
-  const barriers = buildBarriers(samples, site);
-  const kerbs = buildKerbs(samples, barriers);
+  // bounds заменяет коридоры: внутри ограждения карт ездит свободно
+  const bounds = json.bounds?.length >= 3 ? buildBounds(json.bounds) : null;
+  const barriers = bounds ? null : buildBarriers(samples, site);
+  const extras = (json.extras ?? []).map(buildExtra);
   const startS = mod(json.start?.s ?? 0, length);
 
   /** Проекция на отрезок i→i+1. */
@@ -204,14 +278,20 @@ export function buildTrack(json) {
 
   const dist2 = (x, z, i) => (x - samples[i].x) ** 2 + (z - samples[i].z) ** 2;
 
+  function nearest(x, z) {
+    let best = 0;
+    let bd = Infinity;
+    for (let i = 0; i < n; i++) {
+      const d = dist2(x, z, i);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+
   function project(x, z, hintIndex) {
     let best = 0;
     if (hintIndex === undefined || hintIndex === null || hintIndex < 0) {
-      let bd = Infinity;
-      for (let i = 0; i < n; i++) {
-        const d = dist2(x, z, i);
-        if (d < bd) { bd = d; best = i; }
-      }
+      best = nearest(x, z);
     } else {
       // Окно вокруг подсказки, сдвигается, пока минимум на его краю.
       best = hintIndex % n;
@@ -225,6 +305,12 @@ export function buildTrack(json) {
         }
         if (best === from) break;
       }
+      // Свободная езда: далеко от ленты ближайшим может стать другой участок
+      if (bounds && dist2(x, z, best) > (samples[best].w / 2 + 2) ** 2) {
+        const other = nearest(x, z);
+        // Небольшой запас, чтобы на середине газона проекция не прыгала туда-сюда
+        if (Math.sqrt(dist2(x, z, other)) < Math.sqrt(dist2(x, z, best)) - 0.3) best = other;
+      }
     }
     const prev = mod(best - 1, n);
     const a = onSegment(x, z, prev);
@@ -237,11 +323,28 @@ export function buildTrack(json) {
     };
   }
 
-  function surfaceAt(lateral, index) {
-    const c = samples[index];
-    const over = Math.abs(lateral) - c.w / 2;
+  const kerbs = json.kerbs
+    ? dataKerbs(json.kerbs, samples, (p) => project(p.x, -p.y).s, step)
+    : autoKerbs(samples, barriers);
+  const drivable = extras.filter((e) => e.drivable);
+
+  /** Покрытие под точкой; x, z нужны, чтобы учесть перемычки. */
+  function surfaceAt(lateral, index, x, z) {
+    const over = Math.abs(lateral) - samples[index].w / 2;
     if (over <= 0) return 'asphalt';
-    return over <= KERB_WIDTH && kerbs[lateral > 0 ? 1 : 0][index] ? 'kerb' : 'grass';
+    if (over <= kerbs[lateral > 0 ? 1 : 0][index]) return 'kerb';
+    return x !== undefined && drivable.some((e) => onExtra(e, x, z)) ? 'asphalt' : 'grass';
+  }
+
+  /** Расстояние до ограждения или барьера; отрицательное — снаружи. */
+  function clearance(x, z, proj = project(x, z)) {
+    if (!bounds) return barriers[proj.lateral > 0 ? 1 : 0][proj.index] - Math.abs(proj.lateral);
+    let d2 = Infinity;
+    for (const e of bounds.edges) {
+      const k = clamp((x - e.ax) * e.tx + (z - e.az) * e.tz, 0, e.length);
+      d2 = Math.min(d2, (x - e.ax - e.tx * k) ** 2 + (z - e.az - e.tz * k) ** 2);
+    }
+    return inside({ x, z }, bounds.points) ? Math.sqrt(d2) : -Math.sqrt(d2);
   }
 
   /** Точка осевой на расстоянии s (с интерполяцией). */
@@ -275,13 +378,16 @@ export function buildTrack(json) {
     props: json.props ?? [],
     startS,
     sectors: json.sectors ?? [1 / 3, 2 / 3],
-    barriers,
+    bounds,    // { points, edges } или null
+    barriers,  // коридор вдоль ленты; null, если задан bounds
+    extras,
     kerbs,
     cutMargin: CUT_MARGIN,
     project,
     surfaceAt,
+    clearance,
     at,
-    /** Предел смещения центра карта: барьер с этой стороны. */
+    /** Предел смещения центра карта в коридоре (только без bounds). */
     barrierAt: (lateral, index) => barriers[lateral > 0 ? 1 : 0][index],
     /** Карт стоит чуть позади линии: отсчёт начинается с её пересечения. */
     startPose() {
@@ -320,6 +426,8 @@ export function measureTrack(json) {
   }
   return { samples, length, minRadius: 1 / Math.max(maxK, 1e-9), turn };
 }
+
+const finite = (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y);
 
 export function validateTrack(json) {
   const errors = [];
@@ -373,6 +481,33 @@ export function validateTrack(json) {
     }, poly)));
     if (out) errors.push(`лента выходит за границу участка на s=${out.s.toFixed(0)} м`);
   }
+  if (json.bounds) {
+    const poly = json.bounds;
+    if (poly.length < 3 || poly.some((p) => !finite(p))) {
+      errors.push('bounds: нужно не меньше 3 точек с координатами');
+    } else {
+      const wall = buildBounds(poly);
+      const gap = (x, z) => Math.min(...wall.edges.map((e) => {
+        const k = clamp((x - e.ax) * e.tx + (z - e.az) * e.tz, 0, e.length);
+        return Math.hypot(x - e.ax - e.tx * k, z - e.az - e.tz * k);
+      }));
+      const bad = samples.find((c) => [-1, 1].some((k) => {
+        const p = { x: c.x + (c.nx * k * c.w) / 2, z: c.z + (c.nz * k * c.w) / 2 };
+        return !inside(p, wall.points) || gap(p.x, p.z) < 2;
+      }));
+      if (bad) errors.push(`до ограждения bounds меньше 2 м на s=${bad.s.toFixed(0)} м`);
+    }
+  }
+  (json.kerbs ?? []).forEach((k, i) => {
+    if (!['left', 'right'].includes(k.side) || !finite(k.from) || !finite(k.to) || (k.width !== undefined && !(k.width > 0))) {
+      errors.push(`kerbs[${i}]: нужны side, from, to и положительная ширина`);
+    }
+  });
+  (json.extras ?? []).forEach((e, i) => {
+    if (!(e.points?.length >= 2) || !e.points.every(finite) || (e.width !== undefined && !(e.width > 0))) {
+      errors.push(`extras[${i}]: нужны две точки и положительная ширина`);
+    }
+  });
   if (json.direction && !crossing && (turn > 0 ? 'cw' : 'ccw') !== json.direction) {
     errors.push(`direction="${json.direction}" не совпадает с порядком точек`);
   }

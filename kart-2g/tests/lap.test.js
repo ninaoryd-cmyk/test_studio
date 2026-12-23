@@ -81,6 +81,25 @@ test('скачок проекции вдоль трассы — срезка', (
   assert.equal(r.state.valid, false);
 });
 
+test('прыжок через газон не проходит секторы и линию, круг не засчитан', () => {
+  // Старт, затем сразу 90 % круга: линия пересечена, но круга нет
+  const d = driver().go(150);
+  const jump = (to) => {
+    const r = updateLap(d.state, { s: to % L, lateral: 0, halfWidth: 4 }, DT);
+    d.state = r.state;
+    return r.events;
+  };
+  assert.deepEqual(jump(100 + 0.45 * L).map((e) => e.type), ['invalid']);
+  assert.equal(d.state.nextSector, 0);
+  assert.deepEqual(jump(100 + 0.9 * L), []);
+  let events = [];
+  for (let s = 100 + 0.9 * L; s < 100 + L + 2; s += 0.5) events = events.concat(jump(s));
+  assert.deepEqual(events.map((e) => e.type), ['start'], 'на линии начинается новый круг, старый не засчитан');
+  assert.equal(d.state.laps, 0);
+  assert.equal(d.state.valid, true);
+  assert.equal(d.state.best, null);
+});
+
 test('езда задом через линию не засчитывает круг и не ломает счёт', () => {
   const d = driver().go(105).go(80).go(110);
   assert.equal(d.laps().length, 0);

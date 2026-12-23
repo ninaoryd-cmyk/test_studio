@@ -10,7 +10,7 @@ export function formatTime(t) {
 export const formatDelta = (d) => `${d < 0 ? '−' : '+'}${Math.abs(d).toFixed(2)}`;
 
 /** Рисует ленту трассы в canvas; возвращает функцию перевода координат сцены в пиксели. */
-export function drawTrack(canvas, track, { road, edge, line, pad = 8 }) {
+export function drawTrack(canvas, track, { road, edge, line, side, pad = 8 }) {
   const ratio = Math.min(globalThis.devicePixelRatio || 1, 2);
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -25,6 +25,15 @@ export function drawTrack(canvas, track, { road, edge, line, pad = 8 }) {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, w, h);
   ctx.lineJoin = 'round';
+  if (side) {
+    ctx.strokeStyle = side;
+    for (const e of track.extras.filter((q) => q.drivable)) {
+      ctx.beginPath();
+      e.samples.forEach((c, i) => ctx[i ? 'lineTo' : 'moveTo'](...map(c.x, c.z)));
+      ctx.lineWidth = Math.max(2, e.width * k * 0.6);
+      ctx.stroke();
+    }
+  }
   ctx.beginPath();
   track.samples.forEach((c, i) => ctx[i ? 'lineTo' : 'moveTo'](...map(c.x, c.z)));
   ctx.closePath();
@@ -37,7 +46,7 @@ export function drawTrack(canvas, track, { road, edge, line, pad = 8 }) {
   ctx.strokeStyle = road;
   ctx.lineWidth = width;
   ctx.stroke();
-  // Линия старта и стрелка направления
+  // Линия старта
   const p = track.at(track.startS);
   const [sx, sy] = map(p.x, p.z);
   const nx = -Math.sin(p.heading);
@@ -73,7 +82,7 @@ export function createHud(track) {
     if (!el.base.clientWidth) return;
     if (size !== mapSize) {
       mapSize = size;
-      map = drawTrack(el.base, track, { road: '#ffffff', edge: 'rgba(20,24,28,.75)', line: '#e23a26', pad: 9 });
+      map = drawTrack(el.base, track, { road: '#ffffff', edge: 'rgba(20,24,28,.75)', line: '#e23a26', side: 'rgba(255,255,255,.45)', pad: 9 });
       el.dots.width = el.base.width;
       el.dots.height = el.base.height;
     }
@@ -82,8 +91,10 @@ export function createHud(track) {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, el.dots.width, el.dots.height);
     const dot = (p, r, fill) => {
+      const [x, y] = map(p.x, p.z);
+      const keep = (v, size) => Math.max(r + 1, Math.min(size - r - 1, v)); // карт у забора не уходит за край карты
       ctx.beginPath();
-      ctx.arc(...map(p.x, p.z), r, 0, Math.PI * 2);
+      ctx.arc(keep(x, el.base.clientWidth), keep(y, el.base.clientHeight), r, 0, Math.PI * 2);
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.lineWidth = 2;

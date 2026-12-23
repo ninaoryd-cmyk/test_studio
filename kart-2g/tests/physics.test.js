@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createKart, forwardSpeed, speedOf, step, stepOnTrack, PHYSICS_DT as DT } from '../js/core/physics.js';
-import { realTrack } from './helpers.js';
+import { corridorTrack, realTrack } from './helpers.js';
 
 const KMH = 3.6;
 const run = (s, input, surface, seconds, each) => {
@@ -86,8 +86,8 @@ test('step чистый и детерминированный', () => {
   assert.deepEqual(step(s, input, 'asphalt', DT), step(s, input, 'asphalt', DT));
 });
 
-test('карт не покидает коридор ни с одной точки, при любом угле удара', () => {
-  const track = realTrack();
+test('без bounds карт не покидает коридор ни с одной точки, при любом угле удара', () => {
+  const track = corridorTrack();
   for (let i = 0; i < track.samples.length; i += 9) {
     const c = track.samples[i];
     for (const angle of [-2.6, -1.57, -0.7, 0.7, 1.57, 2.6]) {
@@ -111,7 +111,7 @@ test('карт не покидает коридор ни с одной точк�
 const r0 = (track, s, index) => track.project(s.x, s.z, index).s;
 
 test('удар о барьер гасит скорость, а под углом карт уезжает вдоль стенки', () => {
-  const track = realTrack();
+  const track = corridorTrack();
   const c = track.at(track.startS);
   const shoot = (angle, seconds) => {
     const heading = c.heading + angle;
@@ -133,4 +133,82 @@ test('удар о барьер гасит скорость, а под углом
   assert.ok(speedOf(head.s) > 1.5, `застрял: ${speedOf(head.s)}`);
   const glance = shoot(0.35, 3);
   assert.ok(glance.along > 12, `вдоль стенки ${glance.along} м`);
+});
+
+test('bounds: карт не выходит наружу ни из одной точки и ни под каким углом', () => {
+  const track = realTrack();
+  for (const [x, y] of [[-60, 85], [75, 85], [90, -78], [-40, -92], [-60, -60], [-70, 0], [0, 85], [85, 0], [10, 0]]) {
+    for (let a = 0; a < 360; a += 15) {
+      const heading = (a * Math.PI) / 180;
+      for (const speed of [23, 60]) { // 60 м/с — заведомо быстрее, чем умеет карт
+        let s = { ...createKart({ x, z: -y, heading }), vx: speed * Math.cos(heading), vz: speed * Math.sin(heading) };
+        let { index } = track.project(s.x, s.z);
+        for (let k = 0; k < 8 / DT; k++) {
+          const r = stepOnTrack(s, { throttle: 1, steer: 0 }, track, index);
+          s = r.state;
+          index = r.proj.index;
+          const c = track.clearance(s.x, s.z);
+          assert.ok(c > 0.6, `(${x},${y}) ${a}°: до ограждения ${c}`);
+        }
+      }
+    }
+  }
+});
+
+test('bounds: у стенки и в углах с одним только газом карт не застревает', () => {
+  const track = realTrack();
+  const { edges } = track.bounds;
+  for (const e of edges) {
+    for (const u of [0.02, 0.25, 0.5, 0.75, 0.98]) {
+      for (let a = -80; a <= 80; a += 20) {
+        // Вплотную к стенке, носом в неё под углом a от нормали
+        const heading = Math.atan2(-e.nz, -e.nx) + (a * Math.PI) / 180;
+        const x = e.ax + e.tx * e.length * u + e.nx * 1.2;
+        const z = e.az + e.tz * e.length * u + e.nz * 1.2;
+        let s = createKart({ x, z, heading });
+        let { index } = track.project(x, z);
+        let path = 0;
+        let late = 0; // лучшая скорость за последние 6 с: в углу карт сначала разворачивается
+        for (let k = 0; k < 16 / DT; k++) {
+          const r = stepOnTrack(s, { throttle: 1 }, track, index);
+          path += Math.hypot(r.state.x - s.x, r.state.z - s.z);
+          s = r.state;
+          index = r.proj.index;
+          if (k > 10 / DT) late = Math.max(late, speedOf(s));
+        }
+        assert.ok(late > 2 && path > 12, `стенка ${edges.indexOf(e)}, ${u}, угол ${a}: ${late.toFixed(2)} м/с, ${path.toFixed(1)} м`);
+      }
+    }
+  }
+});
+
+test('bounds: лобовой удар гасит скорость, касательный почти нет', () => {
+  const track = realTrack();
+  const hit = (a) => {
+    const heading = (a * Math.PI) / 180;
+    let s = { ...createKart({ x: 88, z: 0, heading }), vx: 15 * Math.cos(heading), vz: 15 * Math.sin(heading) };
+    let { index } = track.project(s.x, s.z);
+    for (let k = 0; k < 5 / DT; k++) {
+      const before = speedOf(s);
+      const r = stepOnTrack(s, {}, track, index);
+      s = r.state;
+      index = r.proj.index;
+      if (r.impact > 0.5) return speedOf(s) / before;
+    }
+    return assert.fail('стенка не задета');
+  };
+  assert.ok(hit(0) < 0.4);
+  assert.ok(hit(75) > 0.7);
+});
+
+test('перемычка держит как асфальт, пит-лейн — как трава', () => {
+  const track = realTrack();
+  const slow = (x, y, heading) => {
+    let s = { ...createKart({ x, z: -y, heading }), vx: 12 * Math.cos(heading), vz: 12 * Math.sin(heading) };
+    const { index } = track.project(s.x, s.z);
+    for (let k = 0; k < 30; k++) s = stepOnTrack(s, {}, track, index).state;
+    return speedOf(s);
+  };
+  assert.ok(slow(-14, -14.3, Math.PI) > 11.7);
+  assert.ok(slow(-14, -25, Math.PI) < 11.4);
 });

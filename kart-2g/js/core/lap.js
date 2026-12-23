@@ -57,7 +57,12 @@ export function updateLap(state, sample, dt) {
     }
   };
   if (Math.abs(sample.lateral) > sample.halfWidth + cutMargin) cut();
-  if (Math.abs(move) > 15) cut(); // проекция перескочила на другой участок
+  if (Math.abs(move) > 15) {
+    // Проекция перескочила на другой участок: карт поехал напрямик через газон.
+    // Пропущенные секторы и линия при этом не считаются пройденными.
+    cut();
+    return { state: st, events };
+  }
 
   if (move > 0) {
     const from = state.prev;
@@ -86,8 +91,9 @@ export function updateLap(state, sample, dt) {
       const overshoot = overshootAt(length);
       if (st.running && st.debt > 0) {
         st.debt--; // возврат после езды задом
-      } else if (!st.running || st.nextSector === sectors.length) {
-        if (st.running) {
+      } else if (!st.running || !st.valid || st.nextSector === sectors.length) {
+        // Недействительный круг с пропущенными секторами не засчитывается, просто начинается новый
+        if (st.running && st.nextSector === sectors.length) {
           const time = st.time - overshoot;
           const lap = { time, valid: st.valid, reason: st.reason, splits: st.splits, sectors: toSectors(st.splits, time) };
           const isBest = lap.valid && (!st.best || time < st.best.time);
