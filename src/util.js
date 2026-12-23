@@ -69,3 +69,24 @@ export function monthKey(iso) {
 export function daysBetween(aIso, bIso) {
   return Math.round((new Date(bIso) - new Date(aIso)) / 86400000);
 }
+
+const segments = (url) => {
+  try {
+    return new URL(url).pathname.split('/').filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+// Функция «адрес → раздел». Обычно раздел — первый сегмент пути, но если почти все
+// адреса лежат под языковым префиксом (/en/, /ru/, /en-us/), раздел — два сегмента.
+export function sectionOf(urls) {
+  const first = countBy(urls.map(segments).filter((s) => s.length), (s) => s[0]);
+  const [top, n] = [...first.entries()].sort((a, b) => b[1] - a[1])[0] || ['', 0];
+  const prefix = /^[a-z]{2}(-[a-z]{2,4})?$/i.test(top) && n / urls.length > 0.8 ? top : null;
+  return (url) => {
+    const s = segments(url);
+    if (!s.length) return '/';
+    return prefix && s[0] === prefix && s.length > 1 ? `/${s[0]}/${s[1]}/` : `/${s[0]}/`;
+  };
+}

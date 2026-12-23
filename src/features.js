@@ -28,7 +28,7 @@ export const FEATURES = [
   { id: 'toc', label: 'Оглавление в статьях', test: ({ $ }) => has($, '#toc, .toc, [class*="table-of-contents"], #ez-toc-container, .lwptoc') },
   { id: 'push', label: 'Push-уведомления', test: re(/onesignal|sendpulse.*push|pushwoosh|gravitec|push\.world/i) },
   { id: 'ads', label: 'Реклама', test: re(/adsbygoogle|googlesyndication|yandex\.ru\/ads|yaContextCb|doubleclick\.net|mgid\.com|taboola|adfox/i) },
-  { id: 'affiliate', label: 'Партнёрские ссылки', test: ({ $, html }) => has($, 'a[rel~=sponsored]') || /admitad|actionpay|cityads|awin1\.com|amzn\.to|[?&]tag=[\w-]+-2\d|shareasale|partnerize/i.test(html) },
+  { id: 'affiliate', label: 'Спонсорские / партнёрские ссылки', test: ({ $, html }) => has($, 'a[rel~=sponsored]') || /admitad|actionpay|cityads|awin1\.com|amzn\.to|[?&]tag=[\w-]+-2\d|shareasale|partnerize/i.test(html) },
   { id: 'app', label: 'Мобильное приложение', test: ({ $ }) => has($, 'a[href*="apps.apple.com"], a[href*="play.google.com/store"], a[href*="apps.rustore.ru"], meta[name="apple-itunes-app"]') },
 ];
 

@@ -162,3 +162,19 @@ test('хранилище и динамика изменений между за�
   assert.equal(store.get('нет-такого'), null);
   rmSync(dir, { recursive: true });
 });
+
+test('главная с редиректом на языковую версию остаётся главной', async () => {
+  const http = await import('node:http');
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/') return res.writeHead(302, { location: '/en' }).end();
+    if (req.url === '/en') return res.writeHead(200, { 'content-type': 'text/html' }).end('<html><head><title>Home</title></head><body><h1>Home</h1><a href="/en/docs">Docs</a></body></html>');
+    if (req.url === '/en/docs') return res.writeHead(200, { 'content-type': 'text/html' }).end('<html><head><title>Docs</title></head><body><h1>Docs</h1></body></html>');
+    return res.writeHead(404).end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const r = await analyze({ url: `http://127.0.0.1:${srv.address().port}` }, { config: testConfig(ext, { geminiKey: '' }) });
+  await new Promise((res) => srv.close(res));
+  assert.equal(r.pages[0].url.endsWith('/en'), true);
+  assert.equal(r.pages[0].type, 'home');
+  assert.equal(r.pages.length, 2);
+});

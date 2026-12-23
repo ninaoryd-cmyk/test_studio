@@ -1,4 +1,4 @@
-import { share, countBy } from './util.js';
+import { share, countBy, sectionOf } from './util.js';
 import { dateFromUrl } from './posting.js';
 
 const SEPARATORS = [' | ', ' — ', ' – ', ' - ', ' · ', ' :: ', ' » '];
@@ -32,7 +32,8 @@ export function findPatterns(pages, urls) {
     }
   });
   const segs = paths.map((p) => p.split('/').filter(Boolean));
-  const sectionCounts = countBy(segs.filter((s) => s.length), (s) => `/${s[0]}/`);
+  const section = sectionOf(urls);
+  const sectionCounts = countBy(urls.filter((_, i) => segs[i].length), (u) => section(u));
   const sections = [...sectionCounts.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 12)

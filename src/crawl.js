@@ -3,7 +3,7 @@ import { parseRobots, isAllowed } from './robots.js';
 import { parseSitemap } from './sitemap.js';
 import { parseFeed } from './feed.js';
 import { analyzePage } from './page.js';
-import { hostOf, sameSite, normalizeUrl } from './util.js';
+import { hostOf, sameSite, normalizeUrl, sectionOf } from './util.js';
 
 const FILE_EXT = /\.(jpe?g|png|gif|webp|svg|ico|pdf|zip|rar|7z|gz|docx?|xlsx?|pptx?|mp[34]|avi|mov|css|js|json|xml|txt|woff2?|ttf)$/i;
 const KEY_PAGES = [/\/(contact|contacts|kontakt|kontakty)/i, /\/(about|about-us|o-nas|o-kompanii|company)(\/|$)/i, /\/(privacy|terms|policy|politika|oferta)/i];
@@ -51,8 +51,9 @@ export function selectSample({ home, candidates, robots, budget, priority = [] }
   }
 
   const groups = new Map();
+  const sectionKey = sectionOf(usable.map((c) => c.loc));
   for (const c of usable) {
-    const section = new URL(c.loc).pathname.split('/').filter(Boolean)[0] || '';
+    const section = sectionKey(c.loc);
     if (!groups.has(section)) groups.set(section, []);
     groups.get(section).push(c);
   }
@@ -117,6 +118,7 @@ export async function crawlSite(input, { config, priority = [], onProgress = () 
   const siteHost = hostOf(origin);
   const home = normalizeUrl(homeRes.url);
   const homePage = analyzePage(homeRes.text, home, { status: homeRes.status, headers: homeRes.headers });
+  homePage.type = 'home'; // стартовая страница остаётся главной, даже если сайт увёл на /en или /ru
   onProgress('Главная получена, читаю robots.txt и карту сайта');
 
   const robotsRes = await fetchText(`${origin}/robots.txt`, opts);

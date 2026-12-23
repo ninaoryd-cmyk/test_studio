@@ -69,3 +69,23 @@ test('сравнение с нашим сайтом: кто сильнее по 
   assert.equal(by.trust.better, null);
   assert.equal(by.posting.better, 'ours');
 });
+
+test('выборка и разделы: языковой префикс не считается разделом', async () => {
+  const { sectionOf } = await import('../src/util.js');
+  const { findPatterns } = await import('../src/patterns.js');
+  const urls = [
+    ...Array.from({ length: 12 }, (_, i) => `${o}/en/blog/post-${i}`),
+    ...Array.from({ length: 6 }, (_, i) => `${o}/en/docs/page-${i}`),
+    `${o}/en/about`,
+    `${o}/learn/intro`,
+  ];
+  const key = sectionOf(urls);
+  assert.equal(key(`${o}/en/blog/post-1`), '/en/blog/');
+  assert.equal(key(`${o}/learn/intro`), '/learn/');
+  assert.equal(key(`${o}/en`), '/en/');
+  assert.deepEqual(findPatterns([], urls).sections.slice(0, 2).map((s) => [s.section, s.count]), [['/en/blog/', 12], ['/en/docs/', 6]]);
+  const s = selectSample({ home: o + '/en', candidates: urls.map((loc) => ({ loc, lastmod: null })), robots: parseRobots(''), budget: 4 });
+  assert.ok(s.some((u) => u.includes('/en/docs/')), 'раздел docs попал в выборку');
+  // Обычный сайт без префикса группируется по первому сегменту, как раньше.
+  assert.equal(sectionOf([`${o}/blog/a`, `${o}/shop/b`, `${o}/blog/c`])(`${o}/blog/a`), '/blog/');
+});
