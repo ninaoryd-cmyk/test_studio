@@ -239,6 +239,25 @@ h1 {
 .track-card dl > div + div { margin-top: 8px; }
 .track-card dt { color: var(--muted); font-size: 15px; }
 .track-card dd { font: 700 29px/1.05 var(--condensed); font-variant-numeric: tabular-nums; }
+/* Две кнопки-переключателя на настоящих radio: стрелки и касание работают сами */
+.direction { display: flex; min-width: 0; padding: 0; border: 2px solid var(--ink); border-radius: 8px; background: #fff; }
+.direction legend, .direction input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.direction label { position: relative; flex: 1 1 50%; cursor: pointer; }
+.direction label + label { border-left: 2px solid var(--ink); }
+.direction span {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  padding: 0 4px;
+  font: 700 18px/1.1 var(--condensed);
+  text-align: center;
+}
+.direction label:first-of-type span { border-radius: 5px 0 0 5px; }
+.direction label:last-of-type span { border-radius: 0 5px 5px 0; }
+.direction input:checked + span { background: var(--ink); color: #fff; }
+.direction input:focus-visible + span { outline: 3px solid #1c6fd1; outline-offset: 3px; }
+.touch .direction span { min-height: 44px; }
+
 .notice {
   padding: 10px 14px;
   font-size: 15px;
@@ -286,7 +305,7 @@ kbd {
 
 /* Узкий вертикальный экран: панель снизу */
 @media (orientation: portrait) {
-  #menu .panel { top: auto; width: 100%; max-height: 74%; padding: 34px 22px 20px; gap: 13px; }
+  #menu .panel { top: auto; width: 100%; max-height: 78%; padding: 34px 22px 20px; gap: 13px; }
   #menu::before { display: none; }
   #menu .panel::before {
     content: "";
@@ -305,17 +324,23 @@ kbd {
   #menu .panel { left: 50%; transform: translateX(-50%); width: 620px; bottom: 24px; }
 }
 
+/* Невысокое окно на компьютере: меню целиком без прокрутки */
+@media (orientation: landscape) and (max-height: 780px) {
+  #menu .panel { padding-top: 16px; padding-bottom: 14px; gap: 12px; }
+  h1 { font-size: 46px; }
+}
 /* Низкий горизонтальный экран телефона */
 @media (orientation: landscape) and (max-height: 520px) {
-  #menu .panel { width: min(430px, 54vw); padding: 14px 20px 14px 36px; gap: 9px; }
+  #menu .panel { width: min(430px, 54vw); padding: 10px 20px 8px 36px; gap: 7px; }
   h1 { font-size: 32px; border-width: 3px; padding: 3px 12px 4px; }
-  .lead { font-size: 15px; line-height: 1.3; max-width: none; }
+  .lead { display: none; }
   #menu-map { width: 68px; height: 68px; }
   .track-card dl { display: flex; gap: 22px; }
   .track-card dl > div + div { margin-top: 0; }
   .track-card dt { font-size: 14px; }
   .track-card dd { font-size: 24px; }
   .notice { font-size: 13.5px; line-height: 1.35; padding: 7px 11px; }
+  .direction span { font-size: 17px; }
   .primary { min-height: 48px; }
   .touch #map-box { width: 112px; height: 112px; }
   .touch #actions { flex-direction: row; top: var(--gap); right: 138px; }
@@ -326,6 +351,21 @@ kbd {
   .touch #pedal-gas { height: 132px !important; }
   #pause h2 { font-size: 28px; }
   #pause .panel { padding: 14px 20px; gap: 8px; }
+}
+/* Когда меню не помещается целиком, прокручивается текст, а «Старт» остаётся на экране */
+@media (orientation: portrait) and (max-height: 760px), (orientation: landscape) and (max-height: 640px) {
+  /* --edge — нижнее поле панели: под кнопками не должен проглядывать текст */
+  #menu .buttons { --edge: 14px; position: sticky; bottom: calc(-1 * var(--edge)); margin: 0 -4px; padding: 4px 4px var(--edge); background: var(--paper); gap: 8px; }
+  #menu .buttons .primary { flex-basis: 100px; }
+  #menu .buttons .fullscreen { padding: 0 11px; font-size: 16px; }
+}
+@media (orientation: portrait) and (max-height: 760px) { #menu .buttons { --edge: 20px; } }
+@media (orientation: landscape) and (max-height: 520px) {
+  #menu .buttons { --edge: 8px; }
+}
+@media (orientation: portrait) and (max-height: 760px) {
+  .lead { display: none; }
+  h1 { font-size: 38px; }
 }
 @media (max-width: 359px) {
   #pedals button { width: 66px; }

@@ -10,7 +10,7 @@ export function formatTime(t) {
 export const formatDelta = (d) => `${d < 0 ? '−' : '+'}${Math.abs(d).toFixed(2)}`;
 
 /** Рисует ленту трассы в canvas; возвращает функцию перевода координат сцены в пиксели. */
-export function drawTrack(canvas, track, { road, edge, line, side, pad = 8 }) {
+export function drawTrack(canvas, track, { road, edge, line, arrow, side, pad = 8 }) {
   const ratio = Math.min(globalThis.devicePixelRatio || 1, 2);
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -58,10 +58,33 @@ export function drawTrack(canvas, track, { road, edge, line, side, pad = 8 }) {
   ctx.moveTo(sx - nx * half, sy - nz * half);
   ctx.lineTo(sx + nx * half, sy + nz * half);
   ctx.stroke();
+  if (arrow) drawArrow(ctx, sx, sy, p.heading, half, (sx - w / 2) * nx + (sy - h / 2) * nz > 0 ? 1 : -1, arrow);
   return map;
 }
 
-export function createHud(track) {
+/** Стрелка направления движения рядом с линией старта, с внешней стороны трассы. */
+function drawArrow(ctx, x, y, heading, offset, side, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(heading);
+  ctx.translate(0, side * (offset + 4));
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-9, 0);
+  ctx.lineTo(4, 0);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(11, 0);
+  ctx.lineTo(2, -5);
+  ctx.lineTo(2, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+export function createHud() {
   const $ = (id) => document.getElementById(id);
   const el = {
     time: $('lap-time'), state: $('lap-state'), plate: $('timing'), last: $('last-time'), best: $('best-time'),
@@ -73,6 +96,7 @@ export function createHud(track) {
     cache.set(node, value);
     node.textContent = value;
   };
+  let track = null;
   let map = null;
   let mapSize = '';
   let toastLeft = 0;
@@ -106,6 +130,8 @@ export function createHud(track) {
   }
 
   return {
+    /** Мини-карта перерисуется при следующем update. */
+    setTrack(next) { track = next; mapSize = ''; },
     update({ lap, speed, kart, ghost, wrongWay }, dt) {
       text(el.time, formatTime(lap.running ? lap.time : 0));
       const status = !lap.running ? 'Отсчёт начнётся на линии старта'

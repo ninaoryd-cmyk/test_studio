@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTrack, measureTrack, validateTrack, KERB_WIDTH } from '../js/core/track.js';
-import { loadTrackJson, ovalJson, corridorTrack, realTrack } from './helpers.js';
+import { buildTrack, measureTrack, reverseTrack, validateTrack, KERB_WIDTH } from '../js/core/track.js';
+import { loadTrackJson, ovalJson, corridorTrack, realTrack, reversedTrack } from './helpers.js';
 
 test('файл реальной трассы проходит валидатор', () => {
   const json = loadTrackJson();
@@ -191,4 +191,76 @@ test('ширина и высота точек интерполируются, с
   const p = t.startPose();
   assert.ok(Math.abs(t.project(p.x, p.z).s - 16) < 0.5);
   assert.ok(Math.abs(p.heading) < 0.05);
+});
+
+test('reverseTrack: файл по часовой проходит валидатор, исходный не меняется', () => {
+  const json = loadTrackJson();
+  const back = reverseTrack(json);
+  assert.deepEqual(json, loadTrackJson());
+  assert.equal(back.direction, 'cw');
+  assert.deepEqual(validateTrack(back), { ok: true, errors: [] });
+  assert.deepEqual(back.centerline[0], json.centerline[0]);
+  for (const k of ['bounds', 'extras', 'props', 'site']) assert.equal(back[k], json[k]);
+  const a = measureTrack(json);
+  const b = measureTrack(back);
+  assert.ok(Math.abs(a.length - b.length) < 1e-6);
+  assert.ok(Math.abs(a.turn + b.turn) < 1e-6);
+  back.sectors.forEach((v, i) => assert.ok(Math.abs(v - (1 - json.sectors.at(-1 - i))) < 1e-9));
+});
+
+test('reverseTrack дважды возвращает ту же трассу', () => {
+  const json = loadTrackJson();
+  assert.deepEqual(reverseTrack(reverseTrack(json)), json);
+  const a = measureTrack(json);
+  const b = measureTrack(reverseTrack(reverseTrack(json)));
+  assert.equal(a.length, b.length);
+  a.samples.forEach((c, i) => assert.ok(Math.hypot(c.x - b.samples[i].x, c.z - b.samples[i].z) < 1e-9));
+});
+
+test('reverseTrack: линия старта и границы секторов остаются на местах при start.s ≠ 0', () => {
+  const json = { ...loadTrackJson(), start: { s: 123.4 } };
+  const a = buildTrack(json);
+  const b = buildTrack(reverseTrack(json));
+  const c = buildTrack(reverseTrack(reverseTrack(json)));
+  const gap = (p, q) => Math.hypot(p.x - q.x, p.z - q.z);
+  assert.ok(gap(a.at(a.startS), b.at(b.startS)) < 0.05);
+  assert.ok(Math.abs(a.startS - c.startS) < 1e-6);
+  a.sectors.forEach((v, i) => {
+    const w = b.sectors.at(-1 - i);
+    assert.ok(gap(a.at(a.startS + v * a.length), b.at(b.startS + w * b.length)) < 0.05);
+  });
+});
+
+test('reverseTrack: поребрики на тех же местах, сторона другая', () => {
+  const a = realTrack();
+  const b = reversedTrack();
+  const at = (t, x, y) => { const p = t.project(x, -y); return { ...p, left: t.kerbs[0][p.index], right: t.kerbs[1][p.index] }; };
+  const p = at(a, -64.5, -40);
+  const q = at(b, -64.5, -40);
+  assert.ok(p.right > 0 && p.lateral > 0, 'против часовой — справа');
+  assert.ok(q.left === p.right && q.lateral < 0, 'по часовой — слева');
+  // Покрытие в одних и тех же точках одинаковое; на концах поребриков допустим сдвиг на отсчёт
+  let differ = 0;
+  let total = 0;
+  for (let x = -85; x <= 90; x += 0.7) {
+    for (let y = -80; y <= 80; y += 0.7) {
+      const m = a.project(x, -y);
+      const n = b.project(x, -y);
+      if (Math.abs(m.lateral) > 6) continue;
+      total++;
+      if (a.surfaceAt(m.lateral, m.index, x, -y) !== b.surfaceAt(n.lateral, n.index, x, -y)) differ++;
+    }
+  }
+  assert.ok(total > 5000 && differ / total < 0.01, `${differ} из ${total}`);
+});
+
+test('по часовой карт стоит южнее линии носом на север', () => {
+  const a = realTrack();
+  const b = reversedTrack();
+  const line = b.at(b.startS);
+  assert.ok(Math.hypot(line.x - a.at(a.startS).x, line.z - a.at(a.startS).z) < 1e-6);
+  const pose = b.startPose();
+  assert.ok(pose.z > line.z + 10, 'южнее линии (z = −y)');
+  assert.ok(Math.sin(pose.heading) < -0.95, 'нос на север');
+  assert.ok(a.startPose().z < line.z - 10 && Math.sin(a.startPose().heading) > 0.95, 'против часовой — наоборот');
 });

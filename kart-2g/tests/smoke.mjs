@@ -103,6 +103,8 @@ try {
   const note = await page.locator('#traced').innerText();
   check(/спутниковому снимку/.test(note) && /819\sм/.test(note) && /850\sм/.test(note) && /неофициальная/.test(note), 'в меню сказано, откуда взята трасса');
   check(/^819\sм$/.test(await page.locator('#track-length').innerText()), 'длина круга в меню — из данных');
+  check(/против часовой стрелки/.test(note) && await page.locator('input[value="ccw"]').isChecked(), 'по умолчанию — против часовой');
+  check(await page.evaluate(() => { const p = document.querySelector('#menu .panel'); return p.scrollHeight <= p.clientHeight; }), 'меню помещается целиком, без прокрутки');
   await page.waitForTimeout(1500);
   check(await painted(page) > 25, 'canvas не пустой');
   await shot(page, 'desktop-menu');
@@ -181,6 +183,50 @@ try {
   await page.reload();
   await mode(page, 'menu');
   check(/\d:\d\d\.\d\d/.test(await page.locator('#menu-best').innerText()), 'лучший круг сохранился после перезагрузки');
+
+  // --- Направление: рекорд против часовой уже есть, переключаемся с клавиатуры ---
+  const ccwBest = await page.locator('#menu-best').innerText();
+  const ccwKeys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes('best:')));
+  await page.locator('input[value="ccw"]').focus();
+  await page.keyboard.press('ArrowRight');
+  check(await page.locator('input[value="cw"]').isChecked() && (await snap(page)).direction === 'cw', 'стрелка на клавиатуре переключает на «По часовой»');
+  check(/по часовой стрелке, как в заездах 2020 и 2023/.test(await page.locator('#traced').innerText()), 'пояснение говорит о выбранном направлении');
+  check(await page.locator('#menu-best').innerText() === 'пока нет', 'рекорд другого направления не показан');
+  await page.waitForTimeout(500);
+  await shot(page, 'desktop-menu-cw');
+  await page.reload();
+  await mode(page, 'menu');
+  check(await page.locator('input[value="cw"]').isChecked() && (await snap(page)).direction === 'cw', 'выбор пережил перезагрузку');
+  await page.click('#start');
+  await mode(page, 'countdown');
+  await page.waitForTimeout(300);
+  await shot(page, 'desktop-cw-countdown');
+  const south = await snap(page);
+  check(-south.z < 6 && Math.sin(south.heading) < -0.95, 'по часовой карт стоит южнее линии носом на север');
+  await mode(page, 'racing');
+  await page.keyboard.down('KeyW');
+  await page.waitForFunction((z) => globalThis.kart2g.snapshot().z < z - 20, south.z, { timeout: 30000 });
+  await page.keyboard.up('KeyW');
+  const north = await snap(page);
+  check(north.lap.running && Math.abs(north.x - south.x) < 6, `карт едет на север: y ${(-south.z).toFixed(0)} → ${(-north.z).toFixed(0)} м, отсчёт пошёл`);
+  await page.keyboard.press('KeyP');
+  await page.click('#restart');
+  await mode(page, 'racing');
+  await page.evaluate(() => { globalThis.kart2g.autopilot(true); globalThis.kart2g.fastForward(76); });
+  await page.waitForTimeout(700);
+  const cw = await snap(page);
+  check(cw.lap.laps === 1 && cw.lap.last.valid && cw.hasGhost, `круг по часовой засчитан: ${cw.lap.best?.time.toFixed(2)} с, есть призрак`);
+  await shot(page, 'desktop-cw-racing');
+  const kept = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes('best:')));
+  check(kept.length === 2 && ccwKeys.length === 1 && kept.includes(ccwKeys[0]), 'рекорды направлений лежат под разными ключами');
+  await page.keyboard.press('KeyP');
+  await page.click('#to-menu');
+  const cwBest = await page.locator('#menu-best').innerText();
+  await page.locator('label:has(input[value="ccw"])').click();
+  check(await page.locator('#menu-best').innerText() === ccwBest && cwBest !== ccwBest && (await snap(page)).hasGhost, `после возврата виден прежний рекорд против часовой ${ccwBest} (по часовой ${cwBest})`);
+  await page.click('#start');
+  await mode(page, 'countdown');
+  check(Math.sin((await snap(page)).heading) > 0.95, 'после возврата старт снова на юг');
   await page.context().close();
 
   // --- Вид сверху для сверки со снимком: 6 пикселей на метр, север вверху ---
@@ -199,6 +245,14 @@ try {
     const box = await page.locator('#start').boundingBox();
     check(box.y >= 0 && box.y + box.height <= height, 'кнопка «Старт» видна без прокрутки');
     check(await page.locator('#traced').isVisible(), 'пояснение о трассе видно');
+    const seg = await page.locator('.direction').boundingBox();
+    check(seg.y >= 0 && seg.y + seg.height <= box.y && seg.height >= 44, 'выбор направления виден над «Стартом» и удобен для пальца');
+    await page.tap('label:has(input[value="cw"])');
+    check((await snap(page)).direction === 'cw', 'касание переключает направление');
+    await page.waitForTimeout(400);
+    await shot(page, `phone-${name}-menu-cw`);
+    await page.tap('label:has(input[value="ccw"])');
+    await page.waitForTimeout(400);
     check(await painted(page, { x: 0, y: 0, ...(name === 'portrait' ? { width, height: 200 } : { width, height }) }) > 25, 'за меню видна трасса');
     await shot(page, `phone-${name}-menu`);
     await page.tap('#start');
@@ -238,12 +292,27 @@ try {
     await page.context().close();
   }
 
+  // --- Маленькие экраны: «Старт» видна без прокрутки в обоих направлениях ---
+  for (const [width, height, touch] of [[360, 640, true], [320, 568, true], [640, 360, true], [667, 375, true], [1024, 600, false], [1366, 650, false]]) {
+    page = await open(`Меню ${width}×${height}`, { viewport: { width, height }, hasTouch: touch, isMobile: touch });
+    for (const dir of ['cw', 'ccw']) {
+      await page.locator(`label:has(input[value="${dir}"])`).click();
+      const b = await page.locator('#start').boundingBox();
+      const d = await page.locator('.direction').boundingBox();
+      check(b.y + b.height <= height && d.y >= 0 && d.y + d.height <= b.y, `${dir}: «Старт» и направление на экране`);
+    }
+    await shot(page, `menu-${width}x${height}`);
+    await page.context().close();
+  }
+
   // --- Урезанная площадка: нет хранилища, звука и полного экрана ---
   page = await open('Без localStorage и WebAudio', { viewport: { width: 800, height: 600 } }, () => {
     Object.defineProperty(globalThis, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError'); } });
     globalThis.AudioContext = class { constructor() { throw new Error('denied'); } };
     Element.prototype.requestFullscreen = () => Promise.reject(new TypeError('denied'));
   });
+  await page.locator('label:has(input[value="cw"])').click();
+  check((await snap(page)).direction === 'cw', 'направление переключается и без хранилища');
   if (await page.locator('#menu .fullscreen').isVisible()) await page.click('#menu .fullscreen');
   await page.click('#start');
   await mode(page, 'racing');

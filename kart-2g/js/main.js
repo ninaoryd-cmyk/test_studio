@@ -1,5 +1,5 @@
 // Загрузка, игровой цикл и конечный автомат: menu → countdown → racing ⇄ paused.
-import { buildTrack, validateTrack } from './core/track.js';
+import { buildTrack, reverseTrack, validateTrack } from './core/track.js';
 import { createKart, forwardSpeed, speedOf, stepOnTrack, PHYSICS_DT } from './core/physics.js';
 import { createLap, resetLapPosition, updateLap } from './core/lap.js';
 import { createRecorder, lerpAngle, sampleGhost } from './core/ghost.js';
@@ -15,6 +15,10 @@ import { loadBest, loadSettings, saveBest, saveSettings, trackKey } from './stor
 
 const $ = (id) => document.getElementById(id);
 const COUNTDOWN = 3;
+const DIRECTION_NOTE = {
+  ccw: 'Едем против часовой стрелки, как в заездах 2024 года.',
+  cw: 'Едем по часовой стрелке, как в заездах 2020 и 2023 годов.',
+};
 
 function fail(message) {
   $('loading').hidden = true;
@@ -32,34 +36,52 @@ async function loadTrack() {
 }
 
 function start(json) {
-  const track = buildTrack(json);
+  const settings = loadSettings();
+  if (!CAMERA_MODES.includes(settings.camera)) settings.camera = 'chase';
+  if (!DIRECTION_NOTE[settings.direction]) settings.direction = json.direction;
+
+  /** Всё, что зависит от направления, вместе с рекордом и призраком этого направления. */
+  const worlds = {};
+  function worldFor(direction) {
+    if (worlds[direction]) return worlds[direction];
+    const data = direction === json.direction ? json : reverseTrack(json);
+    const track = buildTrack(data);
+    const key = trackKey(data);
+    const saved = loadBest(key, track.sectors.length);
+    worlds[direction] = {
+      track,
+      key,
+      mesh: createTrackMesh(track),
+      autopilot: createAutopilot(track),
+      lapConfig: { length: track.length, startS: track.startS, sectors: track.sectors, cutMargin: track.cutMargin },
+      best: saved?.best ?? null,
+      ghost: saved?.ghost ?? null,
+    };
+    return worlds[direction];
+  }
+  let world = worldFor(settings.direction);
+  let { track } = world;
+
   const view = createScene($('view'), track);
-  view.scene.add(createTrackMesh(track));
+  view.scene.add(world.mesh);
   const kartMesh = createKartMesh();
   const ghostMesh = createKartMesh({ ghost: true });
   ghostMesh.group.visible = false;
   view.scene.add(kartMesh.group, ghostMesh.group);
   const rig = createCameraRig(view.camera);
-  const hud = createHud(track);
+  const hud = createHud();
+  hud.setTrack(track);
   const audio = createAudio();
   const recorder = createRecorder();
-  const autopilot = createAutopilot(track);
-
-  const settings = loadSettings();
-  if (!CAMERA_MODES.includes(settings.camera)) settings.camera = 'chase';
   audio.setEnabled(settings.sound);
-  const key = trackKey(json);
-  const saved = loadBest(key, track.sectors.length);
-  let ghost = saved?.ghost ?? null;
 
   // --- Состояние игры: меняется только здесь ---
-  const lapConfig = { length: track.length, startS: track.startS, sectors: track.sectors, cutMargin: track.cutMargin };
   let mode = 'menu';
   let kart;
   let prevKart;
   let proj;
   let surface = 'asphalt';
-  let lap = createLap(lapConfig, saved?.best ?? null);
+  let lap = createLap(world.lapConfig, world.best);
   let controls = { throttle: 0, brake: 0, steer: 0 };
   let count = 0;
   let goLeft = 0;
@@ -74,6 +96,7 @@ function start(json) {
     rig.snap();
   }
 
+  const directionInputs = document.querySelectorAll('input[name="direction"]');
   const input = createInput({
     pad: $('steer-pad'), knob: $('steer-knob'), gas: $('pedal-gas'), brake: $('pedal-brake'),
     isDriving: () => mode === 'racing' || mode === 'countdown',
@@ -103,16 +126,34 @@ function start(json) {
   }
 
   function refreshMenu() {
-    $('menu-best').textContent = lap.best ? formatTime(lap.best.time) : 'пока нет';
-    drawTrack($('menu-map'), track, { road: '#2b3138', line: '#d5301f', side: '#b4bbc0', pad: 7 });
+    $('menu-best').textContent = world.best ? formatTime(world.best.time) : 'пока нет';
+    $('direction-note').textContent = DIRECTION_NOTE[settings.direction];
+    for (const r of directionInputs) r.checked = r.value === settings.direction;
+    drawTrack($('menu-map'), track, { road: '#2b3138', line: '#d5301f', arrow: '#d5301f', side: '#b4bbc0', pad: 15 });
     // В портрете панель снизу: canvas занимает только видимую часть над ней
     const portrait = innerHeight > innerWidth;
     $('view').style.height = portrait ? `${Math.ceil($('menu').firstElementChild.getBoundingClientRect().top) + 2}px` : '';
   }
 
+  /** Переключение в меню: меняется мир под ногами, страница не перезагружается. */
+  function setDirection(direction) {
+    if (mode !== 'menu' || direction === settings.direction || !DIRECTION_NOTE[direction]) return;
+    settings.direction = direction;
+    saveSettings(settings);
+    view.scene.remove(world.mesh);
+    world = worldFor(direction);
+    ({ track } = world);
+    view.scene.add(world.mesh);
+    hud.setTrack(track);
+    recorder.reset();
+    place(track.startPose());
+    lap = createLap(world.lapConfig, world.best);
+    refreshMenu();
+  }
+
   function toMenu() {
     place(track.startPose());
-    lap = createLap(lapConfig, lap.best);
+    lap = createLap(world.lapConfig, world.best);
     hud.clearToast();
     hud.countdown(null);
     rig.mode = 'chase';
@@ -123,7 +164,7 @@ function start(json) {
   function toCountdown() {
     auto = false;
     place(track.startPose());
-    lap = createLap(lapConfig, lap.best);
+    lap = createLap(world.lapConfig, world.best);
     recorder.reset();
     input.release();
     input.center();
@@ -195,8 +236,9 @@ function start(json) {
       if (e.type === 'lap') {
         const done = recorder.finish(e.time, at);
         if (e.isBest) {
-          ghost = done;
-          saveBest(key, lap.best, done);
+          world.best = lap.best;
+          world.ghost = done;
+          saveBest(world.key, lap.best, done);
           hud.toast(`Лучший круг: ${formatTime(e.time)}`, e.delta, 4);
         } else if (e.valid) {
           hud.toast(`Круг: ${formatTime(e.time)}`, e.delta, 4);
@@ -210,7 +252,7 @@ function start(json) {
   }
 
   function tick() {
-    controls = auto ? autopilot(kart, proj) : input.read(PHYSICS_DT);
+    controls = auto ? world.autopilot(kart, proj) : input.read(PHYSICS_DT);
     prevKart = kart;
     const r = stepOnTrack(kart, controls, track, proj.index);
     kart = r.state;
@@ -288,8 +330,8 @@ function start(json) {
       bump: rough * Math.abs(Math.sin(jolt * 3.1)) * Math.min(1, Math.abs(speed) / 4),
     };
     kartMesh.update(pose, moving ? dt : 0);
-    const showGhost = ghost && lap.running && mode !== 'menu';
-    const ghostPose = showGhost ? sampleGhost(ghost, lap.time) : null;
+    const showGhost = world.ghost && lap.running && mode !== 'menu';
+    const ghostPose = showGhost ? sampleGhost(world.ghost, lap.time) : null;
     ghostMesh.group.visible = false;
     if (ghostPose) ghostMesh.update({ ...ghostPose, y: heightAt(ghostPose), speed }, dt);
 
@@ -310,6 +352,7 @@ function start(json) {
   click('resume', () => { audio.unlock(); actions.pause(); });
   click('restart', () => { audio.unlock(); toCountdown(); });
   click('to-menu', toMenu);
+  for (const r of directionInputs) r.addEventListener('change', () => setDirection(r.value));
   click('btn-pause', actions.pause);
   click('btn-reset', actions.reset);
   click('btn-camera', actions.camera);
@@ -339,7 +382,7 @@ function start(json) {
   globalThis.kart2g = {
     snapshot: () => ({
       mode, x: kart.x, z: kart.z, heading: kart.heading, speed: speedOf(kart), lateral: proj.lateral, s: proj.s,
-      clearance: track.clearance(kart.x, kart.z, proj), lap: { ...lap, config: undefined }, hasGhost: !!ghost, render: view.info(),
+      clearance: track.clearance(kart.x, kart.z, proj), lap: { ...lap, config: undefined }, hasGhost: !!world.ghost, direction: settings.direction, render: view.info(),
     }),
     autopilot(on) { auto = on; },
     /** Ставит карт в точку (метры, x — восток, y — север; курс в градусах от востока против часовой). */

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createAutopilot } from '../js/core/autopilot.js';
 import { createLap, resetLapPosition, updateLap } from '../js/core/lap.js';
 import { createKart, speedOf, stepOnTrack, PHYSICS_DT as DT } from '../js/core/physics.js';
-import { realTrack } from './helpers.js';
+import { realTrack, reversedTrack } from './helpers.js';
 
 function session(track) {
   const drive = createAutopilot(track);
@@ -45,6 +45,42 @@ test('автопроезд: действительные круги за 40–65
   for (const l of laps) assert.ok(l.valid && l.time >= 40 && l.time <= 65, `${l.time} ${l.valid}`);
   assert.equal(impacts, 0);
 });
+
+test('автопроезд по часовой: действительные круги за 40–65 с без касаний ограждения', (t) => {
+  const { laps, vmax, maxLateral, impacts } = session(reversedTrack()).run(140);
+  t.diagnostic(`круги: ${laps.map((l) => l.time.toFixed(2)).join(', ')} с; макс. скорость ${(vmax * 3.6).toFixed(1)} км/ч; уход от осевой ${maxLateral.toFixed(2)} м`);
+  assert.ok(laps.length >= 2);
+  for (const l of laps) assert.ok(l.valid && l.sectors.length === 3 && l.time >= 40 && l.time <= 65, `${l.time} ${l.valid}`);
+  assert.equal(impacts, 0);
+});
+
+for (const [name, counted, driven] of [['против часовой', realTrack, reversedTrack], ['по часовой', reversedTrack, realTrack]]) {
+  test(`режим «${name}»: круг во встречном направлении не засчитывается`, () => {
+    const road = driven();
+    const judge = counted();
+    const drive = createAutopilot(road);
+    let kart = createKart(road.startPose());
+    let proj = road.project(kart.x, kart.z);
+    let seen = judge.project(kart.x, kart.z);
+    let lap = createLap({ length: judge.length, startS: judge.startS, sectors: judge.sectors, cutMargin: judge.cutMargin });
+    let travelled = 0;
+    const events = [];
+    for (let i = 0; i < 140 / DT; i++) {
+      const r = stepOnTrack(kart, drive(kart, proj), road, proj.index);
+      travelled += Math.hypot(r.state.x - kart.x, r.state.z - kart.z);
+      kart = r.state;
+      proj = r.proj;
+      seen = judge.project(kart.x, kart.z, seen.index);
+      const u = updateLap(lap, { s: seen.s, lateral: seen.lateral, halfWidth: judge.samples[seen.index].w / 2 }, DT);
+      lap = u.state;
+      events.push(...u.events);
+    }
+    assert.ok(travelled > 2 * road.length, 'карт действительно проехал два круга');
+    assert.equal(events.filter((e) => e.type === 'lap' || e.type === 'sector').length, 0);
+    assert.equal(lap.laps, 0);
+    assert.equal(lap.best, null);
+  });
+}
 
 test('хаотичная езда не выводит за участок, после сброса автопилот завершает круг', () => {
   const track = realTrack();

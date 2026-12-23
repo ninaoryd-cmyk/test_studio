@@ -397,6 +397,25 @@ export function buildTrack(json) {
   };
 }
 
+/**
+ * Та же трасса в обратную сторону. Линия старта остаётся на месте и первой точкой;
+ * всё, что не зависит от направления (bounds, extras, props, site), не меняется.
+ */
+export function reverseTrack(json) {
+  const [first, ...rest] = json.centerline;
+  const out = { ...json, centerline: [first, ...rest.reverse()] };
+  if (json.direction) out.direction = json.direction === 'cw' ? 'ccw' : 'cw';
+  if (json.start?.s) {
+    const { length } = resample(json);
+    out.start = { ...json.start, s: mod(length - json.start.s, length) };
+  }
+  if (json.sectors) out.sectors = json.sectors.map((v) => Number((1 - v).toFixed(12))).reverse();
+  if (json.kerbs) {
+    out.kerbs = json.kerbs.map((k) => ({ ...k, side: k.side === 'left' ? 'right' : 'left', from: k.to, to: k.from }));
+  }
+  return out;
+}
+
 function segmentsCross(a, b, c, d) {
   const o = (p, q, r) => (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x);
   return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;

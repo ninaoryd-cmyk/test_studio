@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { buildTrack } from '../js/core/track.js';
+import { buildTrack, reverseTrack } from '../js/core/track.js';
 
 export const loadTrackJson = () => JSON.parse(readFileSync(new URL('../data/track-2g.json', import.meta.url), 'utf8'));
 
@@ -14,6 +14,7 @@ export function ovalJson(r = 20, overrides = {}) {
 }
 
 export const realTrack = () => buildTrack(loadTrackJson());
+export const reversedTrack = () => buildTrack(reverseTrack(loadTrackJson()));
 
 /** Та же осевая без ограждения и поребриков — прежний режим с коридором барьеров. */
 export function corridorTrack() {
