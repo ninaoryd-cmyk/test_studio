@@ -1,1 +1,57 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Анализ конкурентов</title></head><body></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Анализ конкурентов</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Анализ конкурентов</a>
+  <form id="form" class="ask" autocomplete="off">
+    <label class="field grow">
+      <span>Сайт конкурента</span>
+      <input id="url" name="url" type="text" placeholder="example.com" required autofocus>
+    </label>
+    <label class="field grow">
+      <span>Наш сайт, для сравнения</span>
+      <input id="ourUrl" name="ourUrl" type="text" placeholder="необязательно">
+    </label>
+    <button id="go" type="submit">Проанализировать</button>
+    <details class="more">
+      <summary>Запросы, регион и глубина</summary>
+      <div class="more-grid">
+        <label class="field">
+          <span>Поисковые запросы для проверки выдачи, по одному в строке (до 5)</span>
+          <textarea id="queries" name="queries" rows="3" placeholder="Если оставить пустым, запросы предложит Gemini"></textarea>
+        </label>
+        <label class="field">
+          <span>Регион поиска (код страны)</span>
+          <input id="geo" name="geo" type="text" placeholder="ru" maxlength="5">
+        </label>
+        <label class="field">
+          <span>Сколько страниц скачать</span>
+          <input id="maxPages" name="maxPages" type="number" min="5" max="200" step="5">
+        </label>
+      </div>
+    </details>
+  </form>
+  <p id="keys" class="keys"></p>
+</header>
+
+<div class="layout">
+  <aside class="rail">
+    <nav id="toc" aria-label="Разделы отчёта"></nav>
+    <section aria-labelledby="hist-h">
+      <h2 id="hist-h" class="rail-h">Прошлые запуски</h2>
+      <ul id="runs" class="history"></ul>
+    </section>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+
+<div id="tip" class="tip" role="status" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

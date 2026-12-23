@@ -1,5 +1,22 @@
 import { gunzipSync } from 'node:zlib';
 
+// Текст ответа в правильной кодировке: заголовок → meta/XML-объявление → UTF-8.
+// На старых сайтах рунета до сих пор встречается windows-1251.
+export function decodeBody(buf, contentType = '') {
+  const head = buf.subarray(0, 2048).toString('latin1');
+  const charset = String(contentType).match(/charset=["']?([\w-]+)/i)?.[1]
+    || head.match(/<meta[^>]+charset=["']?\s*([\w-]+)/i)?.[1]
+    || head.match(/<\?xml[^>]+encoding=["']([\w-]+)/i)?.[1]
+    || 'utf-8';
+  try {
+    return new TextDecoder(charset).decode(buf);
+  } catch {
+    return buf.toString('utf8');
+  }
+}
+
+const BLOCKED = { 401: true, 403: true, 429: true, 503: true };
+
 // GET, который никогда не бросает исключение: ошибки возвращаются в поле error.
 export async function fetchText(url, { timeoutMs = 15000, userAgent = '', maxBytes = 8_000_000, headers = {} } = {}) {
   try {
@@ -23,8 +40,8 @@ export async function fetchText(url, { timeoutMs = 15000, userAgent = '', maxByt
       status: res.status,
       url: res.url || url,
       headers: Object.fromEntries(res.headers.entries()),
-      text: buf.toString('utf8'),
-      error: res.ok ? null : `HTTP ${res.status}`,
+      text: decodeBody(buf, res.headers.get('content-type') || ''),
+      error: res.ok ? null : `HTTP ${res.status}${BLOCKED[res.status] ? ' — сайт, вероятно, блокирует автоматические запросы' : ''}`,
     };
   } catch (err) {
     const reason = err?.name === 'TimeoutError' ? `нет ответа за ${Math.round(timeoutMs / 1000)} с` : (err?.cause?.code || err?.cause?.message || err?.message || 'ошибка сети');
