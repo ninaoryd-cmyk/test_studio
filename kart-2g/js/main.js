@@ -1,6 +1,6 @@
 // Загрузка, игровой цикл и конечный автомат: menu → countdown → racing ⇄ paused.
 import { buildTrack, reverseTrack, validateTrack } from './core/track.js';
-import { createKart, forwardSpeed, speedOf, stepOnTrack, PHYSICS_DT } from './core/physics.js';
+import { createKart, forwardSpeed, speedOf, stepOnTrack, KART, PHYSICS_DT } from './core/physics.js';
 import { createLap, resetLapPosition, updateLap } from './core/lap.js';
 import { createRecorder, lerpAngle, sampleGhost } from './core/ghost.js';
 import { createAutopilot } from './core/autopilot.js';
@@ -252,7 +252,7 @@ function start(json) {
   }
 
   function tick() {
-    controls = auto ? world.autopilot(kart, proj) : input.read(PHYSICS_DT);
+    controls = auto ? world.autopilot(kart, proj) : input.read(PHYSICS_DT, speedOf(kart));
     prevKart = kart;
     const r = stepOnTrack(kart, controls, track, proj.index);
     kart = r.state;
@@ -285,12 +285,13 @@ function start(json) {
   let acc = 0;
   let jolt = 0;
   let frozen = false;
+  let held = false; // проверка держит кадр, пока снимает экран
   function frame(now) {
     if (frozen) return;
     requestAnimationFrame(frame);
     const real = Math.max(0, (now - clock) / 1000);
     clock = now;
-    const dt = Math.min(real, 0.1);
+    const dt = held ? 0 : Math.min(real, 0.1);
 
     if (mode === 'countdown') {
       const before = Math.ceil(count);
@@ -326,7 +327,12 @@ function start(json) {
       y: heightAt(kart, proj.index),
       speed,
       steer: kart.steerAngle,
-      yawRate: kart.yawRate,
+      wheelSpeed: kart.axle * KART.wheelRadius,
+      vx: kart.vx,
+      vz: kart.vz,
+      ax: kart.ax,
+      ay: kart.ay,
+      rumble: rough ? Math.min(1, Math.abs(speed) / 9) * (surface === 'kerb' ? 1 : 0.6) : 0,
       bump: rough * Math.abs(Math.sin(jolt * 3.1)) * Math.min(1, Math.abs(speed) / 4),
     };
     kartMesh.update(pose, moving ? dt : 0);
@@ -342,7 +348,7 @@ function start(json) {
       if (ghostPose) ghostMesh.fadeNear(view.camera);
       hud.update({ lap, speed, kart: pose, ghost: ghostPose, wrongWay: wrongFor > 0.7 }, mode === 'paused' ? 0 : dt);
     }
-    audio.update({ active: mode === 'racing' || mode === 'countdown', speed, throttle: controls.throttle, slip: kart.slip, surface }, dt);
+    audio.update({ active: mode === 'racing' || mode === 'countdown', speed, throttle: kart.throttle, rpm: kart.rpm, slip: kart.slip, surface });
     view.render(real);
   }
 
@@ -382,9 +388,11 @@ function start(json) {
   globalThis.kart2g = {
     snapshot: () => ({
       mode, x: kart.x, z: kart.z, heading: kart.heading, speed: speedOf(kart), lateral: proj.lateral, s: proj.s,
+      rpm: kart.rpm, slip: kart.slip, slipRear: kart.slipRear, steerAngle: kart.steerAngle, vx: kart.vx, vz: kart.vz, yawRate: kart.yawRate, ay: kart.ay, surface, cameraTurn: rig.turning, controls,
       clearance: track.clearance(kart.x, kart.z, proj), lap: { ...lap, config: undefined }, hasGhost: !!world.ghost, direction: settings.direction, render: view.info(),
     }),
     autopilot(on) { auto = on; },
+    hold(on) { held = on; },
     /** Ставит карт в точку (метры, x — восток, y — север; курс в градусах от востока против часовой). */
     teleport(x, y, course = 0) { place({ x, z: -y, heading: (-course * Math.PI) / 180 }); },
     /** Останавливает игру и рисует участок сверху: север вверху, scale пикселей на метр. */

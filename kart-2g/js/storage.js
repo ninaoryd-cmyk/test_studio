@@ -1,5 +1,6 @@
 // localStorage: лучший круг с призраком и настройки. Хранилища может не быть — игра работает и без него.
 import { deserializeGhost, serializeGhost } from './core/ghost.js';
+import { PHYSICS_MODEL } from './core/physics.js';
 
 const PREFIX = 'kart-2g:v1:';
 
@@ -20,12 +21,12 @@ function write(key, value) {
   }
 }
 
-/** Рекорд привязан к геометрии: после замены трассы старые времена не показываются. */
+/** Рекорд привязан к геометрии и версии физики: после их замены старые времена не показываются. */
 export function trackKey(json) {
   const text = JSON.stringify([json.centerline, json.defaultWidth, json.start, json.sectors]);
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-  return `best:${json.id}:${(h >>> 0).toString(36)}`;
+  return `best:${json.id}:m${PHYSICS_MODEL}:${(h >>> 0).toString(36)}`;
 }
 
 const times = (a) => Array.isArray(a) && a.every((v) => Number.isFinite(v));

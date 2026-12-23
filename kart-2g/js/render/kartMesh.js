@@ -156,8 +156,10 @@ export function createKartMesh({ ghost = false } = {}) {
     group.add(shadow);
   }
 
-  let roll = 0;
+  let rollFront = 0;
+  let rollRear = 0;
   let lean = 0;
+  let pitch = 0;
   return {
     group,
     setPilotVisible(v) { pilot.visible = v; },
@@ -167,20 +169,24 @@ export function createKartMesh({ ghost = false } = {}) {
       material.opacity = 0.38 * k;
       group.visible = k > 0.02;
     },
-    /** pose: { x, y, z, heading, steer?, speed?, yawRate?, bump? } */
+    /** pose: { x, y, z, heading, steer?, speed?, wheelSpeed?, ax?, ay?, bump? } — ax, ay в осях карта, м/с² */
     update(pose, dt) {
       group.position.set(pose.x, pose.y, pose.z);
       group.rotation.y = -pose.heading;
-      roll -= ((pose.speed ?? 0) / 0.135) * dt;
-      for (const w of rear) w.rotation.z = roll;
+      rollFront -= ((pose.speed ?? 0) / 0.13) * dt;
+      rollRear -= ((pose.wheelSpeed ?? pose.speed ?? 0) / 0.14) * dt; // при блокировке ось стоит
+      for (const w of rear) w.rotation.z = rollRear;
       for (const f of front) {
         f.pivot.rotation.y = -(pose.steer ?? 0);
-        f.spin.rotation.z = roll;
+        f.spin.rotation.z = rollFront;
       }
       helm.rotation.z = -(pose.steer ?? 0) * 2.2;
-      const target = Math.max(-0.05, Math.min(0.05, (pose.speed ?? 0) * (pose.yawRate ?? 0) * 0.004));
-      lean += (target - lean) * Math.min(1, dt * 8);
-      body.rotation.x = -lean;
+      // Подвески нет: на перегрузку отвечают рама и шины — крен наружу, клевок на тормозе
+      const tilt = (a, k, max) => Math.max(-max, Math.min(max, (a ?? 0) * k));
+      const settle = 1 - Math.exp(-9 * dt);
+      lean += (tilt(pose.ay, 0.0042, 0.06) - lean) * settle;
+      pitch += (tilt(pose.ax, 0.005, 0.035) - pitch) * settle;
+      body.rotation.set(-lean, 0, pitch);
       body.position.y = pose.bump ?? 0;
     },
   };

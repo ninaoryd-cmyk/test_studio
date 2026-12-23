@@ -4,7 +4,6 @@ export function createAudio() {
   let ctx = null;
   let nodes = null;
   let enabled = true;
-  let rpm = 0;
 
   function build() {
     const master = ctx.createGain();
@@ -48,7 +47,17 @@ export function createAudio() {
     const thud = ctx.createGain();
     thud.gain.value = 0;
     noise.connect(low).connect(thud).connect(master);
-    return { master, filter, engine, oscillators, tyres, band, thud };
+    // Рёбра поребрика: низкий гул, частота — сколько рёбер в секунду
+    const ribs = ctx.createOscillator();
+    ribs.type = 'square';
+    const ribsLow = ctx.createBiquadFilter();
+    ribsLow.type = 'lowpass';
+    ribsLow.frequency.value = 180;
+    const rumble = ctx.createGain();
+    rumble.gain.value = 0;
+    ribs.connect(ribsLow).connect(rumble).connect(master);
+    ribs.start();
+    return { master, filter, engine, oscillators, tyres, band, thud, ribs, rumble };
   }
 
   const guard = (fn) => { try { return fn(); } catch { return undefined; } };
@@ -68,18 +77,18 @@ export function createAudio() {
       });
     },
     setEnabled(v) { enabled = v; },
-    /** active — карт на трассе; speed м/с, throttle 0–1, slip — доля предельного увода. */
-    update({ active, speed = 0, throttle = 0, slip = 0, surface = 'asphalt' }, dt) {
+    /** active — карт на трассе; speed м/с, throttle 0–1, rpm — обороты двигателя, slip — доля предельного увода. */
+    update({ active, speed = 0, throttle = 0, rpm = 1500, slip = 0, surface = 'asphalt' }) {
       if (!nodes) return;
       guard(() => {
         to(nodes.master.gain, active && enabled ? 0.5 : 0);
-        const target = 1500 + Math.min(1, Math.abs(speed) / 23) * 2300 + throttle * 350;
-        rpm += (target - rpm) * Math.min(1, dt * 7);
-        for (const { o, ratio } of nodes.oscillators) to(o.frequency, (rpm / 40) * ratio, 0.03);
-        to(nodes.filter.frequency, 260 + rpm * 0.16 + throttle * 700);
+        for (const { o, ratio } of nodes.oscillators) to(o.frequency, (rpm / 55) * ratio, 0.03);
+        to(nodes.filter.frequency, 260 + rpm * 0.11 + throttle * 700);
         to(nodes.engine.gain, 0.16 + throttle * 0.14);
-        const squeal = surface === 'grass' ? 0 : Math.max(0, Math.min(1, (slip - 1.15) / 0.8)) * Math.min(1, Math.abs(speed) / 9);
+        const squeal = surface === 'grass' ? 0 : Math.max(0, Math.min(1, (slip - 0.9) / 1.1)) * Math.min(1, Math.abs(speed) / 9);
         to(nodes.tyres.gain, squeal * 0.22);
+        to(nodes.rumble.gain, surface === 'kerb' ? 0.3 * Math.min(1, Math.abs(speed) / 6) : 0, 0.02);
+        to(nodes.ribs.frequency, 18 + Math.abs(speed) * 2.6);
         to(nodes.band.frequency, 950 + Math.abs(speed) * 22);
       });
     },

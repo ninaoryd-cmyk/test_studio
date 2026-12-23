@@ -1,4 +1,6 @@
 // Клавиатура + сенсор → { throttle, brake, steer }. Клавиши по e.code — раскладка не важна.
+// Плавность руля и педалей — в core/controls.js.
+import { filterControls, restControls } from './core/controls.js';
 
 const KEYS = {
   KeyW: 'throttle', ArrowUp: 'throttle',
@@ -11,7 +13,7 @@ const ACTIONS = { KeyR: 'reset', KeyC: 'camera', KeyP: 'pause', Escape: 'pause',
 export function createInput({ pad, knob, gas, brake, isDriving, onAction, onTouch }) {
   const held = new Set();
   const touch = { throttle: 0, brake: 0, steer: null };
-  let steer = 0;
+  let state = restControls();
 
   addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -68,14 +70,16 @@ export function createInput({ pad, knob, gas, brake, isDriving, onAction, onTouc
   const on = (name) => [...held].some((code) => KEYS[code] === name);
   return {
     release,
-    /** Вызывается раз в шаг физики: клавишный руль нарастает плавно, возврат быстрее. */
-    read(dt) {
-      const want = touch.steer ?? (on('right') ? 1 : 0) - (on('left') ? 1 : 0);
-      const back = Math.abs(want) < Math.abs(steer) || want * steer < 0;
-      const rate = (touch.steer !== null ? 14 : back ? 7 : 3.6) * dt;
-      steer += Math.max(-rate, Math.min(rate, want - steer));
-      return { throttle: Math.max(touch.throttle, on('throttle') ? 1 : 0), brake: Math.max(touch.brake, on('brake') ? 1 : 0), steer };
+    /** Вызывается раз в шаг физики; speed — скорость карта, м/с. */
+    read(dt, speed) {
+      state = filterControls(state, {
+        direct: touch.steer !== null,
+        steer: touch.steer ?? (on('right') ? 1 : 0) - (on('left') ? 1 : 0),
+        throttle: Math.max(touch.throttle, on('throttle') ? 1 : 0),
+        brake: Math.max(touch.brake, on('brake') ? 1 : 0),
+      }, speed, dt);
+      return state;
     },
-    center() { steer = 0; },
+    center() { state = restControls(); },
   };
 }

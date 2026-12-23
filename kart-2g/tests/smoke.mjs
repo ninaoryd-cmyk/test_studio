@@ -101,8 +101,8 @@ try {
   let page = await open('Настольный 1280×720', { viewport: { width: 1280, height: 720 } });
   check(!(await page.locator('#provisional').isVisible()), 'плашки о временной конфигурации нет');
   const note = await page.locator('#traced').innerText();
-  check(/спутниковому снимку/.test(note) && /819\sм/.test(note) && /850\sм/.test(note) && /неофициальная/.test(note), 'в меню сказано, откуда взята трасса');
-  check(/^819\sм$/.test(await page.locator('#track-length').innerText()), 'длина круга в меню — из данных');
+  check(/спутниковому снимку/.test(note) && /820\sм/.test(note) && /850\sм/.test(note) && /неофициальная/.test(note), 'в меню сказано, откуда взята трасса');
+  check(/^820\sм$/.test(await page.locator('#track-length').innerText()), 'длина круга в меню — из данных');
   check(/против часовой стрелки/.test(note) && await page.locator('input[value="ccw"]').isChecked(), 'по умолчанию — против часовой');
   check(await page.evaluate(() => { const p = document.querySelector('#menu .panel'); return p.scrollHeight <= p.clientHeight; }), 'меню помещается целиком, без прокрутки');
   await page.waitForTimeout(1500);
@@ -227,6 +227,107 @@ try {
   await page.click('#start');
   await mode(page, 'countdown');
   check(Math.sin((await snap(page)).heading) > 0.95, 'после возврата старт снова на юг');
+  await page.context().close();
+
+  // --- Заезд с настоящими нажатиями клавиш: несколько поворотов, шлем, занос ---
+  page = await open('Заезд с клавиатуры', { viewport: { width: 1280, height: 720 } }, () => {
+    // Рекорд прежней модели физики не должен показываться
+    localStorage.setItem('kart-2g:v1:best:2g-circuit:1fxu4c5', JSON.stringify({ time: 40, splits: [13, 26], sectors: [13, 13, 14], ghost: 'g1;40000;0,0,0;1,1,1' }));
+  });
+  check(await page.locator('#menu-best').innerText() === 'пока нет', 'времена прежней физики не показаны как рекорд');
+  await page.click('#start');
+  await mode(page, 'racing');
+  // Водитель живёт в странице и шлёт настоящие события клавиш; для снимка он останавливает симуляцию
+  await page.evaluate(async () => {
+    const [{ planLap }, { chooseKeys }, { buildTrack }] = await Promise.all(['/js/core/autopilot.js', '/tests/keys.js', '/js/core/track.js'].map((f) => import(f)));
+    const track = buildTrack(await (await fetch('/data/track-2g.json')).json());
+    const plan = planLap(track);
+    const game = globalThis.kart2g;
+    const down = new Set();
+    const press = (want) => {
+      const send = (type, code) => dispatchEvent(new KeyboardEvent(type, { code }));
+      for (const k of [...down]) if (!want.includes(k)) { down.delete(k); send('keyup', k); }
+      for (const k of want) if (!down.has(k)) { down.add(k); send('keydown', k); }
+    };
+    const log = { stop: null, frames: 0, off: 0, wheels: 0, side: 0, rate: 0, change: 0, s: 0 };
+    globalThis.driveLog = log;
+    let turn = null;
+    const stops = [(q) => q.s > 145 && q.s < 200 && Math.abs(q.ay) > 9, (q) => q.s > 262 && q.s < 330 && Math.abs(q.ay) > 9, (q) => q.s > 420 && q.s < 700];
+    (function drive() {
+      const q = game.snapshot();
+      log.s = q.s;
+      const c = chooseKeys(plan, q, track.project(q.x, q.z), q.controls.steer, 0.93);
+      press([...(c.steer ? [c.steer > 0 ? 'KeyD' : 'KeyA'] : []), ...(c.throttle ? ['KeyW'] : []), ...(c.brake ? ['KeyS'] : [])]);
+      log.frames++;
+      log.off = Math.max(log.off, Math.abs(q.lateral));
+      log.wheels = Math.max(log.wheels, (Math.abs(q.steerAngle) * 180) / Math.PI);
+      log.side = Math.max(log.side, Math.abs(q.ay) / 9.81);
+      log.rate = Math.max(log.rate, Math.abs(q.cameraTurn));
+      if (turn !== null) log.change = Math.max(log.change, Math.abs(q.cameraTurn - turn));
+      turn = q.cameraTurn;
+      if (stops[0](q)) {
+        stops.shift();
+        game.hold(true);
+        log.stop = stops.length;
+        if (!stops.length) { press([]); return; }
+        globalThis.driveOn = () => { turn = null; log.stop = null; game.hold(false); drive(); };
+        return;
+      }
+      requestAnimationFrame(drive);
+    }());
+  });
+  const stopAt = (n) => page.waitForFunction((k) => globalThis.driveLog.stop === k, n, { timeout: 120000 });
+  await stopAt(2);
+  await page.waitForTimeout(60);
+  await shot(page, 'drive-corner-chase');
+  await page.evaluate(() => globalThis.driveOn());
+  await stopAt(1);
+  await page.keyboard.press('KeyC');
+  await page.waitForTimeout(150);
+  await shot(page, 'drive-corner-helmet');
+  await page.keyboard.press('KeyC');
+  await page.waitForTimeout(100);
+  await page.evaluate(() => globalThis.driveOn());
+  await stopAt(0);
+  const d = await page.evaluate(() => globalThis.driveLog);
+  const end = await snap(page);
+  check(end.lap.running && end.lap.valid, `клавишами пройдены первые повороты без срезки, до ${d.s.toFixed(0)} м за ${end.lap.time.toFixed(1)} с; уход от осевой до ${d.off.toFixed(1)} м, до ${d.side.toFixed(2)} g`);
+  check(d.wheels > 9, `колёса поворачиваются до ${d.wheels.toFixed(0)}°`);
+  check(d.frames > 100 && d.rate < 2.5 && d.change < 1, `камера без рывков: до ${d.rate.toFixed(2)} рад/с, между кадрами меняется не больше чем на ${d.change.toFixed(2)} рад/с (${d.frames} кадров)`);
+  await page.evaluate(() => globalThis.kart2g.hold(false));
+
+  // Занос: разгон по прямой, руль и тормоз вместе
+  await page.evaluate(() => {
+    const game = globalThis.kart2g;
+    const key = (type, code) => dispatchEvent(new KeyboardEvent(type, { code }));
+    game.teleport(-71.8, 45, 276); // правый край прямой: влево остаётся вся ширина
+    key('keydown', 'KeyW');
+    let course = null;
+    (function wait() {
+      const q = game.snapshot();
+      if (course === null && q.speed > 12) {
+        course = q.heading;
+        key('keyup', 'KeyW');
+        key('keydown', 'KeyA');
+      } else if (course !== null && Math.abs(q.heading - course) > 0.2) {
+        key('keydown', 'KeyS');
+      }
+      globalThis.slid = q.slipRear > 0.8 && q.surface !== 'grass';
+      if (globalThis.slid) game.hold(true); // занос короче, чем обмен со страницей
+      else requestAnimationFrame(wait);
+    }());
+  });
+  await page.waitForFunction(() => globalThis.slid, null, { timeout: 60000 });
+  const slide = await snap(page);
+  await page.waitForTimeout(60);
+  await shot(page, 'drive-slide');
+  await page.evaluate(() => globalThis.kart2g.hold(false));
+  await page.evaluate(() => ['KeyS', 'KeyA'].forEach((code) => dispatchEvent(new KeyboardEvent('keyup', { code }))));
+  check(slide.slipRear > 0.8, `тормоз в повороте уводит заднюю ось: ${slide.slipRear.toFixed(1)} от пика увода`);
+  await page.keyboard.down('KeyS');
+  await page.waitForFunction(() => { const q = globalThis.kart2g.snapshot(); return q.vx * Math.cos(q.heading) + q.vz * Math.sin(q.heading) < -1; }, null, { timeout: 30000 });
+  await page.keyboard.up('KeyS');
+  check(true, 'S после остановки включает задний ход');
   await page.context().close();
 
   // --- Вид сверху для сверки со снимком: 6 пикселей на метр, север вверху ---

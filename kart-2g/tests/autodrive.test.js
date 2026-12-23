@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAutopilot } from '../js/core/autopilot.js';
+import { createAutopilot, planLap, racingLine } from '../js/core/autopilot.js';
 import { createLap, resetLapPosition, updateLap } from '../js/core/lap.js';
 import { createKart, speedOf, stepOnTrack, PHYSICS_DT as DT } from '../js/core/physics.js';
 import { realTrack, reversedTrack } from './helpers.js';
+import { keyboardDriver } from './keys.js';
 
 function session(track) {
   const drive = createAutopilot(track);
@@ -38,20 +39,68 @@ function session(track) {
   };
 }
 
-test('автопроезд: действительные круги за 40–65 с без касаний ограждения', (t) => {
-  const { laps, vmax, maxLateral, impacts } = session(realTrack()).run(140);
-  t.diagnostic(`круги: ${laps.map((l) => l.time.toFixed(2)).join(', ')} с; макс. скорость ${(vmax * 3.6).toFixed(1)} км/ч; уход от осевой ${maxLateral.toFixed(2)} м`);
-  assert.ok(laps.length >= 2);
-  for (const l of laps) assert.ok(l.valid && l.time >= 40 && l.time <= 65, `${l.time} ${l.valid}`);
-  assert.equal(impacts, 0);
-});
+const FROM = 8; // с, разгон с места в замеры плавности не входит
 
-test('автопроезд по часовой: действительные круги за 40–65 с без касаний ограждения', (t) => {
-  const { laps, vmax, maxLateral, impacts } = session(reversedTrack()).run(140);
-  t.diagnostic(`круги: ${laps.map((l) => l.time.toFixed(2)).join(', ')} с; макс. скорость ${(vmax * 3.6).toFixed(1)} км/ч; уход от осевой ${maxLateral.toFixed(2)} м`);
-  assert.ok(laps.length >= 2);
-  for (const l of laps) assert.ok(l.valid && l.sectors.length === 3 && l.time >= 40 && l.time <= 65, `${l.time} ${l.valid}`);
-  assert.equal(impacts, 0);
+for (const [name, make] of [['против часовой', realTrack], ['по часовой', reversedTrack]]) {
+  test(`автопроезд ${name}: круги 48–54 с, внутри полотна, плавный руль`, (t) => {
+    const track = make();
+    const { line } = planLap(track);
+    const s = session(track);
+    let before = 0;
+    let max = 0;
+    let sum = 0;
+    let n = 0;
+    let peak = 0;
+    let sign = 0;
+    let flipped = -Infinity;
+    let quick = 0; // перекладки руля чаще раза в секунду там, где линия прямая
+    let time = 0;
+    const { laps, vmax, maxLateral, impacts } = s.run(170, (kart, proj) => {
+      time += DT;
+      const rate = (kart.steerAngle - before) / DT;
+      before = kart.steerAngle;
+      if (time > FROM) {
+        max = Math.max(max, Math.abs(rate));
+        sum += rate * rate;
+        n++;
+        peak = Math.max(peak, Math.abs(kart.ay) / 9.81);
+        const now = Math.abs(kart.steerAngle) > 0.008 ? Math.sign(kart.steerAngle) : 0;
+        if (now && now !== sign) {
+          if (Math.abs(line[proj.index].k) < 1 / 100 && time - flipped < 1) quick++;
+          sign = now;
+          flipped = time;
+        }
+      }
+      return s.drive(kart, proj);
+    });
+    t.diagnostic(`круги: ${laps.map((l) => l.time.toFixed(2)).join(', ')} с; макс. ${(vmax * 3.6).toFixed(1)} км/ч, пик ${peak.toFixed(2)} g; уход от осевой ${maxLateral.toFixed(2)} м`);
+    t.diagnostic(`скорость поворота колёс: макс. ${max.toFixed(2)}, среднеквадратичная ${Math.sqrt(sum / n).toFixed(3)} рад/с; частых перекладок на прямых: ${quick}`);
+    assert.ok(laps.length >= 3);
+    for (const l of laps) assert.ok(l.valid && l.sectors.length === 3, `${l.time} ${l.valid}`);
+    // Первый круг — с места: линию карт пересекает ещё на разгоне
+    for (const l of laps.slice(1)) assert.ok(l.time >= 48 && l.time <= 54, `${l.time}`);
+    assert.ok(laps[0].time <= 56);
+    assert.equal(impacts, 0);
+    assert.ok(max < 1.3 && quick === 0, `${max} ${quick}`);
+  });
+
+  test(`«клавишный» водитель ${name} проходит действительный круг`, (t) => {
+    const track = make();
+    const drive = keyboardDriver(track);
+    const { laps, maxLateral, impacts } = session(track).run(170, (kart, proj) => {
+      const c = drive(kart, proj);
+      assert.ok([-1, 0, 1].includes(drive.keys.steer));
+      return c;
+    });
+    t.diagnostic(`круги: ${laps.map((l) => `${l.time.toFixed(2)}${l.valid ? '' : ' (не в зачёт)'}`).join(', ')} с; уход от осевой ${maxLateral.toFixed(2)} м`);
+    assert.ok(laps.length >= 2 && laps.every((l) => l.valid) && impacts === 0);
+  });
+}
+
+test('траектория лежит внутри полотна с запасом', () => {
+  for (const track of [realTrack(), reversedTrack()]) {
+    racingLine(track).forEach((d, i) => assert.ok(Math.abs(d) <= track.samples[i].w / 2 - 0.8, `${i}: ${d}`));
+  }
 });
 
 for (const [name, counted, driven] of [['против часовой', realTrack, reversedTrack], ['по часовой', reversedTrack, realTrack]]) {
@@ -105,7 +154,7 @@ test('хаотичная езда не выводит за участок, по�
 
 test('срезка через газон не даёт действительного круга', () => {
   const track = realTrack();
-  // Со стартовой прямой напрямик к разным местам трассы, дальше автопилот по осевой
+  // Со стартовой прямой напрямик к разным местам трассы, дальше автопилот
   for (const [x, y] of [[28, 10], [49, 0], [30, -40], [-1, 25], [-45, 30], [70, 30], [-62, 60]]) {
     const s = session(track);
     s.run(6);
@@ -115,7 +164,8 @@ test('срезка через газон не даёт действительн�
       if (arrived) return s.drive(kart, proj);
       const want = Math.atan2(-y - kart.z, x - kart.x);
       const d = Math.atan2(Math.sin(want - kart.heading), Math.cos(want - kart.heading));
-      return { throttle: Math.abs(d) > 1 ? 0.4 : 1, brake: 0, steer: Math.max(-1, Math.min(1, d * 2)) };
+      // На траве радиус большой: мимо цели на полном газу карт кружил бы вокруг неё
+      return { throttle: Math.abs(d) > 0.4 && speedOf(kart) > 4 ? 0 : 1, brake: 0, steer: Math.max(-1, Math.min(1, d * 2)) };
     });
     assert.ok(arrived, `не доехал до ${x},${y}`);
     // Первый действительный круг возможен только полным проездом от линии до линии
@@ -139,7 +189,7 @@ test('от ограждения, носом в стенку, автопилот 
         kart = r.state;
         proj = r.proj;
       }
-      assert.ok(Math.abs(proj.lateral) < 3 && speedOf(kart) > 4, `стенка ${track.bounds.edges.indexOf(e)}, ${u}: ${proj.lateral.toFixed(1)} м от осевой, ${speedOf(kart).toFixed(1)} м/с`);
+      assert.ok(Math.abs(proj.lateral) < track.samples[proj.index].w / 2 && speedOf(kart) > 4, `стенка ${track.bounds.edges.indexOf(e)}, ${u}: ${proj.lateral.toFixed(1)} м от осевой, ${speedOf(kart).toFixed(1)} м/с`);
     }
   }
 });

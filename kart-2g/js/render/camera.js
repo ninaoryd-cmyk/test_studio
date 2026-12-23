@@ -5,11 +5,15 @@ export const CAMERA_MODES = ['chase', 'helmet'];
 
 export function createCameraRig(camera) {
   let mode = 'chase';
-  let heading = null;
+  let heading = null; // куда смотрит камера «за картом»
+  let turning = 0;    // и как быстро поворачивается, рад/с
+  let glance = 0;     // взгляд из шлема в поворот
   let orbit = 0.9;
   let shake = 0;
   let clock = 0;
   const target = new THREE.Vector3();
+  const calm = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 1;
+  const angle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
   /** Горизонтальный обзор не уже minH — иначе в портрете не видно поворот. */
   const setFov = (v, minH) => {
@@ -25,6 +29,7 @@ export function createCameraRig(camera) {
   return {
     get mode() { return mode; },
     set mode(m) { mode = m; heading = null; },
+    get turning() { return turning; },
     snap() { heading = null; },
     bump(force) { shake = Math.min(1, shake + force); },
 
@@ -32,17 +37,32 @@ export function createCameraRig(camera) {
       clearOffset();
       clock += dt;
       shake *= Math.exp(-7 * dt);
-      const jitter = Math.sin(clock * 71) * shake * 0.06;
-      if (heading === null) heading = pose.heading;
-      const diff = Math.atan2(Math.sin(pose.heading - heading), Math.cos(pose.heading - heading));
-      heading += diff * Math.min(1, dt * 6);
+      const rumble = (pose.rumble ?? 0) * (Math.sin(clock * 83) + 0.6 * Math.sin(clock * 131)) * 0.012;
+      const jitter = (Math.sin(clock * 71) * shake * 0.06 + rumble) * calm;
+      if (heading === null) {
+        heading = pose.heading;
+        turning = 0;
+        glance = 0;
+      }
+      // На ходу камера держит направление движения, и занос виден; на малой скорости — курс.
+      // Пружина с критическим затуханием: ни рывков, ни раскачки.
+      const pace = Math.hypot(pose.vx ?? 0, pose.vz ?? 0);
+      const w = Math.max(0, Math.min(1, (pace - 3.5) / 4));
+      const slide = w ? angle(Math.atan2(pose.vz, pose.vx) - pose.heading) : 0;
+      const want = pose.heading + slide * w * 0.85;
+      const parts = Math.max(1, Math.ceil(dt * 100)); // при редких кадрах пружина остаётся устойчивой
+      for (let i = 0; i < parts; i++) {
+        turning += ((angle(want - heading) * 64 - turning * 16) * dt) / parts;
+        heading += (turning * dt) / parts;
+      }
+      glance += (pose.steer * 0.35 - glance) * (1 - Math.exp(-7 * dt));
       const fast = Math.min(1, Math.abs(pose.speed) / 23);
 
       if (mode === 'helmet') {
         const c = Math.cos(pose.heading);
         const s = Math.sin(pose.heading);
         camera.position.set(pose.x - c * 0.2, pose.y + 0.98 + (pose.bump ?? 0) + jitter * 0.5, pose.z - s * 0.2);
-        const look = pose.heading + pose.steer * 0.35; // взгляд в поворот
+        const look = pose.heading + glance;
         target.set(pose.x + Math.cos(look) * 10, pose.y - 0.9, pose.z + Math.sin(look) * 10);
         setFov(66 + fast * 6, 50);
       } else {

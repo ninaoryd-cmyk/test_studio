@@ -10,9 +10,9 @@ test('файл реальной трассы проходит валидатор
   assert.equal(json.direction, 'ccw');
 });
 
-test('реальная трасса: около 819 м, радиус ≥ 5 м, против часовой', () => {
+test('реальная трасса: около 820 м, радиус ≥ 5 м, против часовой', () => {
   const m = measureTrack(loadTrackJson());
-  assert.ok(Math.abs(m.length - 819) < 2, `длина ${m.length}`);
+  assert.ok(Math.abs(m.length - 820) < 2, `длина ${m.length}`);
   assert.ok(m.minRadius >= 5, `радиус ${m.minRadius}`);
   assert.ok(Math.abs(m.turn + 2 * Math.PI) < 1e-6);
 });
