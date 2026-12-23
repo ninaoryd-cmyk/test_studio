@@ -516,7 +516,8 @@ window.addEventListener('hashchange', route);
     const k = state.config;
     $('#keys').innerHTML = k.gemini
       ? `Gemini подключён (${esc(k.model)}). Выдача: ${k.serper ? 'реальные позиции через Serper' : 'через поиск Gemini, без точных позиций'}.`
-      : 'Ключ Gemini не задан — работают разделы без ИИ. Чтобы включить остальные, добавьте <code>GEMINI_API_KEY</code> в файл <code>.env</code> и перезапустите сервер.';
+      : 'Ключ Gemini не задан — работают разделы без ИИ. Чтобы включить остальные, добавьте <code>GEMINI_API_KEY</code> в файл <code>.env</code> и перезапустите сервер.'
+    if (k.proxies) $('#keys').innerHTML += ` Запросы идут через прокси (${k.proxies}).`;
   } catch (err) {
     $('#keys').textContent = `Сервер не отвечает: ${err.message}`;
   }

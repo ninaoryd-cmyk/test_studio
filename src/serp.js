@@ -1,8 +1,9 @@
 import { hostOf } from './util.js';
+import { request } from './http.js';
 
 // Реальная выдача Google через Serper.dev: топ-10 и позиция анализируемого сайта.
 export async function serperSearch(query, { config, geo, lang, siteHost }) {
-  const res = await fetch(`${config.serperBase}/search`, {
+  const res = await request(`${config.serperBase}/search`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': config.serperKey },
     body: JSON.stringify({ q: query, num: 10, ...(geo ? { gl: geo } : {}), ...(lang ? { hl: lang } : {}) }),

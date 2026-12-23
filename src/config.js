@@ -1,3 +1,5 @@
+import { parseProxyList } from './http.js';
+
 // Настройки из окружения (.env подхватывается в server.js). Адреса внешних сервисов
 // вынесены сюда, чтобы тесты могли подменить их локальными заглушками.
 export function loadConfig(env = process.env) {
@@ -12,6 +14,7 @@ export function loadConfig(env = process.env) {
     serperBase: env.SERPER_BASE_URL || 'https://google.serper.dev',
     waybackBase: env.WAYBACK_BASE_URL || 'https://web.archive.org',
     rdapBase: env.RDAP_BASE_URL || 'https://rdap.org',
+    proxies: parseProxyList(env.PROXY_URL),
     whoisSocket: env.WHOIS_SOCKET !== '0',
     userAgent: env.USER_AGENT || 'Mozilla/5.0 (compatible; CompetitorLens/0.1; local site analysis)',
     maxPages: Number(env.MAX_PAGES) || 40,

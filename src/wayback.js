@@ -20,7 +20,12 @@ export async function fetchSamples(host, timestamps, config) {
   const samples = await pool(timestamps, 2, async (ts) => {
     const res = await fetchText(`${config.waybackBase}/web/${ts}id_/http://${host}/`, { timeoutMs: Math.max(config.timeoutMs, 30000), userAgent: config.userAgent });
     if (!res.ok) return null;
-    const page = analyzePage(res.text, `http://${host}/`);
+    let page;
+    try {
+      page = analyzePage(res.text, `http://${host}/`);
+    } catch {
+      return null;
+    }
     return {
       date: `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}T00:00:00.000Z`,
       title: page.title || page.h1[0] || '',

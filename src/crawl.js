@@ -146,7 +146,11 @@ export async function crawlSite(input, { config, priority = [], onProgress = () 
       if (!/html/i.test(res.headers['content-type'] || 'text/html')) return null;
       const finalPage = normalizeUrl(res.url) || url;
       if (!sameSite(finalPage, siteHost)) return null;
-      pages.push(analyzePage(res.text, url, { status: res.status, headers: res.headers }));
+      try {
+        pages.push(analyzePage(res.text, url, { status: res.status, headers: res.headers }));
+      } catch (err) {
+        return errors.push({ url, error: err.message });
+      }
       onProgress(`Страниц разобрано: ${pages.length}`);
       return null;
     });

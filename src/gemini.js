@@ -1,4 +1,5 @@
 // Минимальный клиент Gemini API (REST generateContent), без SDK.
+import { request } from './http.js';
 
 export function extractJson(text) {
   const s = String(text || '').trim();
@@ -43,7 +44,7 @@ export function readResponse(body) {
   return { text, sources, queries: meta.webSearchQueries || [] };
 }
 
-export function createGemini({ apiKey, model, baseUrl, fetchImpl = fetch, timeoutMs = 120000, retryDelayMs = 3000 }) {
+export function createGemini({ apiKey, model, baseUrl, fetchImpl = request, timeoutMs = 120000, retryDelayMs = 3000 }) {
   const url = `${baseUrl}/v1beta/models/${model}:generateContent`;
 
   async function call(body) {

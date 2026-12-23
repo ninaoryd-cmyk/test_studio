@@ -91,3 +91,17 @@ test('страница: пустой и битый HTML не роняет раз
   const broken = analyzePage('<script type="application/ld+json">{not json</script><h1>Ок', origin + '/b');
   assert.deepEqual(broken.h1, ['Ок']);
 });
+
+test('страница: глубина вложенности считается без учёта незакрываемых тегов', async () => {
+  const { nestingDepth } = await import('../src/page.js');
+  assert.equal(nestingDepth('<html><body><div><p>a<p>b<br><img src=x><ul><li>1<li>2</ul></div></body></html>'), 4);
+  assert.equal(nestingDepth('<div>'.repeat(3000) + '</div>'.repeat(3000)), 3000);
+  assert.equal(nestingDepth('<li>пункт'.repeat(5000)), 0, 'длинный список без закрывающих тегов — не вложенность');
+});
+
+test('страница: чрезмерная вложенность отклоняется сразу, а не вешает разбор', () => {
+  const html = '<html><body>' + '<div>'.repeat(200000) + 'x' + '</div>'.repeat(200000) + '</body></html>';
+  const started = Date.now();
+  assert.throws(() => analyzePage(html, origin + '/deep'), /вложенность/);
+  assert.ok(Date.now() - started < 2000);
+});

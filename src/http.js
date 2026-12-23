@@ -1,4 +1,49 @@
 import { gunzipSync } from 'node:zlib';
+import { fetch as proxyFetch, ProxyAgent, Socks5ProxyAgent } from 'undici';
+
+// ---------- Прокси ----------
+
+// Список прокси из строки: через запятую, пробел или с новой строки. Понимает
+// http://user:pass@host:port, socks5://…, user:pass@host:port, host:port и host:port:user:pass.
+export function parseProxyList(value) {
+  return String(value || '').split(/[\s,;]+/).filter(Boolean).map((entry, i) => {
+    const fail = () => new Error(`PROXY_URL: запись №${i + 1} не распознана. Формат: http://user:pass@host:port или socks5://host:port`);
+    let url = entry;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) {
+      if (!/^(https?|socks5h?|socks):\/\//i.test(entry)) throw fail();
+    } else if (entry.includes('@')) {
+      url = `http://${entry}`;
+    } else {
+      const parts = entry.split(':');
+      if (parts.length === 2 && /^\d+$/.test(parts[1])) url = `http://${entry}`;
+      else if (parts.length === 4 && /^\d+$/.test(parts[1])) url = `http://${encodeURIComponent(parts[2])}:${encodeURIComponent(parts[3])}@${parts[0]}:${parts[1]}`;
+      else throw fail();
+    }
+    try {
+      new URL(url);
+    } catch {
+      throw fail();
+    }
+    return url;
+  });
+}
+
+let agents = [];
+let turn = 0;
+
+// Включить прокси для всех исходящих запросов; пустой список — работать напрямую.
+export function configureProxies(urls = []) {
+  agents = urls.map((u) => (/^socks/i.test(u) ? new Socks5ProxyAgent(u) : new ProxyAgent(u)));
+  turn = 0;
+}
+
+// fetch, который идёт через очередной прокси из списка (если они заданы).
+export function request(url, init = {}) {
+  if (!agents.length) return fetch(url, init);
+  return proxyFetch(url, { ...init, dispatcher: agents[turn++ % agents.length] });
+}
+
+// ---------- Загрузка ----------
 
 // Текст ответа в правильной кодировке: заголовок → meta/XML-объявление → UTF-8.
 // На старых сайтах рунета до сих пор встречается windows-1251.
@@ -20,7 +65,7 @@ const BLOCKED = { 401: true, 403: true, 429: true, 503: true };
 // GET, который никогда не бросает исключение: ошибки возвращаются в поле error.
 export async function fetchText(url, { timeoutMs = 15000, userAgent = '', maxBytes = 8_000_000, headers = {} } = {}) {
   try {
-    const res = await fetch(url, {
+    const res = await request(url, {
       redirect: 'follow',
       signal: AbortSignal.timeout(timeoutMs),
       headers: { 'user-agent': userAgent, accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', ...headers },

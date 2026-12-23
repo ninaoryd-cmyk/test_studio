@@ -178,3 +178,15 @@ test('главная с редиректом на языковую версию 
   assert.equal(r.pages[0].type, 'home');
   assert.equal(r.pages.length, 2);
 });
+
+test('страница с чудовищной вложенностью не роняет анализ', async () => {
+  const deep = await startSite((s) => {
+    const depth = 200000;
+    s.set('/about/', { type: 'text/html', body: `<html><body>${'<div>'.repeat(depth)}глубоко${'</div>'.repeat(depth)}</body></html>` });
+    return s;
+  });
+  const r = await analyze({ url: deep.origin }, { config: testConfig(ext, { geminiKey: '' }) });
+  await deep.close();
+  assert.match(r.site.errors.find((e) => e.url.endsWith('/about/')).error, /вложенность/);
+  assert.equal(r.pages.length, 13);
+});

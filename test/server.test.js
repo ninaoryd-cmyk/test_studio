@@ -49,7 +49,7 @@ test('интерфейс отдаётся с корня, чужие пути з�
 
 test('настройки: какие ключи подключены (без самих ключей)', async () => {
   const { body } = await api('/api/config');
-  assert.deepEqual(body, { gemini: true, serper: false, model: 'gemini-test', maxPages: 40 });
+  assert.deepEqual(body, { gemini: true, serper: false, model: 'gemini-test', maxPages: 40, proxies: 0 });
 });
 
 test('запуск анализа, прогресс, отчёт и история', async () => {

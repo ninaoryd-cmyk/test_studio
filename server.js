@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { join, extname, normalize, sep, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './src/config.js';
+import { configureProxies } from './src/http.js';
 import { createStore } from './src/store.js';
 import { analyze, STEPS, siteKey } from './src/analyze.js';
 
@@ -27,6 +28,7 @@ function parseTarget(raw) {
 export function createApp(config = loadConfig()) {
   const store = createStore(config.dataDir);
   const jobs = new Map();
+  configureProxies(config.proxies || []);
 
   function startJob(input) {
     const id = randomUUID();
@@ -89,7 +91,7 @@ export function createApp(config = loadConfig()) {
     try {
       if (!pathname.startsWith('/api/')) return await serveStatic(pathname, res);
       if (req.method === 'GET' && pathname === '/api/config') {
-        return send(res, 200, { gemini: Boolean(config.geminiKey), serper: Boolean(config.serperKey), model: config.geminiModel, maxPages: config.maxPages });
+        return send(res, 200, { gemini: Boolean(config.geminiKey), serper: Boolean(config.serperKey), model: config.geminiModel, maxPages: config.maxPages, proxies: (config.proxies || []).length });
       }
       if (req.method === 'POST' && pathname === '/api/analyze') {
         const body = await readBody(req);
@@ -129,6 +131,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   config.dataDir = resolve(ROOT, config.dataDir);
   createApp(config).listen(config.port, config.host, () => {
     console.log(`Анализ конкурентов: http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`);
-    console.log(`Gemini: ${config.geminiKey ? config.geminiModel : 'ключ не задан (разделы ИИ выключены)'} · Serper: ${config.serperKey ? 'подключён' : 'нет'}`);
+    console.log(`Gemini: ${config.geminiKey ? config.geminiModel : 'ключ не задан (разделы ИИ выключены)'} · Serper: ${config.serperKey ? 'подключён' : 'нет'} · прокси: ${config.proxies.length || 'нет'}`);
   });
 }

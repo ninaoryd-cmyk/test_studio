@@ -59,8 +59,27 @@ function classify({ url, types, published, wordCount, internalCount, features })
   return 'other';
 }
 
+const NO_DEPTH = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr', 'p', 'li', 'dt', 'dd', 'tr', 'td', 'th', 'option', 'thead', 'tbody', 'tfoot', 'colgroup']);
+const MAX_DEPTH = 1500;
+
+// Наибольшая вложенность тегов, за один проход по тексту. Теги, которые не обязаны
+// закрываться (p, li, td, br…), не учитываются.
+export function nestingDepth(html) {
+  let depth = 0;
+  let max = 0;
+  for (const m of html.matchAll(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)[^>]*>/g)) {
+    if (NO_DEPTH.has(m[2].toLowerCase()) || m[0].endsWith('/>')) continue;
+    depth = m[1] ? Math.max(0, depth - 1) : depth + 1;
+    if (depth > max) max = depth;
+  }
+  return max;
+}
+
 export function analyzePage(html, url, meta = {}) {
   html = String(html || '');
+  // Парсер HTML на очень глубокой вложенности работает квадратично долго или падает,
+  // поэтому такие страницы (обычно это мусор или ловушка) отклоняем до разбора.
+  if (nestingDepth(html) > MAX_DEPTH) throw new Error('слишком глубокая вложенность тегов, страница пропущена');
   const $ = cheerio.load(html);
   const siteHost = hostOf(url);
   const headers = meta.headers || {};
